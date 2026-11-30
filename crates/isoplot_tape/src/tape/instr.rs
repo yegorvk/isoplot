@@ -244,6 +244,7 @@ pub enum Instr {
     F32Sub(ValueId<f32>, ValueId<f32>),
     F32Mul(ValueId<f32>, ValueId<f32>),
     F32Div(ValueId<f32>, ValueId<f32>),
+    F32Rem(ValueId<f32>, ValueId<f32>),
     F32Min(ValueId<f32>, ValueId<f32>),
     F32Max(ValueId<f32>, ValueId<f32>),
     F32Powf(ValueId<f32>, ValueId<f32>),
@@ -314,6 +315,7 @@ impl Instr {
             | Instr::F32Sub(..)
             | Instr::F32Mul(..)
             | Instr::F32Div(..)
+            | Instr::F32Rem(..)
             | Instr::F32Min(..)
             | Instr::F32Max(..)
             | Instr::F32Powf(..)
@@ -370,6 +372,7 @@ impl Instr {
             | Instr::F32Sub(lhs, rhs)
             | Instr::F32Mul(lhs, rhs)
             | Instr::F32Div(lhs, rhs)
+            | Instr::F32Rem(lhs, rhs)
             | Instr::F32Min(lhs, rhs)
             | Instr::F32Max(lhs, rhs)
             | Instr::F32Powf(lhs, rhs)
@@ -434,6 +437,7 @@ impl Instr {
             Instr::F32Sub(lhs, rhs) => Instr::F32Sub(lhs.shifted(offset), rhs.shifted(offset)),
             Instr::F32Mul(lhs, rhs) => Instr::F32Mul(lhs.shifted(offset), rhs.shifted(offset)),
             Instr::F32Div(lhs, rhs) => Instr::F32Div(lhs.shifted(offset), rhs.shifted(offset)),
+            Instr::F32Rem(lhs, rhs) => Instr::F32Rem(lhs.shifted(offset), rhs.shifted(offset)),
             Instr::F32Min(lhs, rhs) => Instr::F32Min(lhs.shifted(offset), rhs.shifted(offset)),
             Instr::F32Max(lhs, rhs) => Instr::F32Max(lhs.shifted(offset), rhs.shifted(offset)),
             Instr::F32Powf(lhs, rhs) => Instr::F32Powf(lhs.shifted(offset), rhs.shifted(offset)),

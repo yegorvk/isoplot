@@ -155,6 +155,7 @@ impl TapeBuilder {
                 | Instr::F32Sub(lhs, rhs)
                 | Instr::F32Mul(lhs, rhs)
                 | Instr::F32Div(lhs, rhs)
+                | Instr::F32Rem(lhs, rhs)
                 | Instr::F32Min(lhs, rhs)
                 | Instr::F32Max(lhs, rhs)
                 | Instr::F32Powf(lhs, rhs)
@@ -319,6 +320,10 @@ impl TapeBuilder {
 
     pub fn f32_div(&mut self, lhs: NewValueId<f32>, rhs: NewValueId<f32>) -> NewValueId<f32> {
         self.push(Instr::F32Div(lhs.commit(), rhs.commit()))
+    }
+
+    pub fn f32_rem(&mut self, lhs: NewValueId<f32>, rhs: NewValueId<f32>) -> NewValueId<f32> {
+        self.push(Instr::F32Rem(lhs.commit(), rhs.commit()))
     }
 
     pub fn f32_min(&mut self, lhs: NewValueId<f32>, rhs: NewValueId<f32>) -> NewValueId<f32> {

@@ -162,6 +162,7 @@ unsafe impl<Params: Schema, Ret: Schema> Evaluate<Params, Ret> for Evaluator<Par
                     let divisor = ensure_magnitude(v_f32(rhs));
                     RawValue::from_f32(v_f32(lhs) / divisor)
                 }
+                Instr::F32Rem(lhs, rhs) => RawValue::from_f32(v_f32(lhs).rem_euclid(v_f32(rhs))),
                 Instr::F32Min(lhs, rhs) => RawValue::from_f32(v_f32(lhs).min(v_f32(rhs))),
                 Instr::F32Max(lhs, rhs) => RawValue::from_f32(v_f32(lhs).max(v_f32(rhs))),
                 Instr::F32Powf(lhs, rhs) => {

@@ -19,7 +19,6 @@ isoplot-tape = { path = "crates/isoplot_tape", version = "0.1.0" }
 
 # External
 anyhow = "1"
-arrayvec = "0.7"
 bilge = "0.3"
 bytemuck = "1"
 dashmap = "6"

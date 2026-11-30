@@ -168,6 +168,11 @@ impl LibFuncDesc {
 fn default_lib_funcs() -> impl Iterator<Item = LibFuncDesc> {
     let funcs = unsafe {
         [
+            LibFuncDesc::new(
+                "fmod_euclid",
+                fmod_euclid as *const u8,
+                &[types::F32, types::F32],
+            ),
             LibFuncDesc::new("powf", powf as *const u8, &[types::F32, types::F32]),
             LibFuncDesc::new("powi", powi as *const u8, &[types::F32, types::I32]),
             LibFuncDesc::new("exp", exp as *const u8, &[types::F32]),
@@ -378,6 +383,9 @@ impl<Params: Schema, Ret: Schema> Translator<'_, Params, Ret> {
                 let divisor = self.builder.ins().fcopysign(clamped, values[rhs.index()]);
                 self.builder.ins().fdiv(values[lhs.index()], divisor)
             }
+            Instr::F32Rem(lhs, rhs) => {
+                self.call("fmod_euclid", &[values[lhs.index()], values[rhs.index()]])
+            }
 
             Instr::F32Min(lhs, rhs) => self
                 .builder
@@ -455,6 +463,10 @@ impl<Params: Schema, Ret: Schema> Translator<'_, Params, Ret> {
         let inst = self.builder.ins().call(func_ref, args);
         self.builder.inst_results(inst)[0]
     }
+}
+
+extern "C" fn fmod_euclid(x: f32, m: f32) -> f32 {
+    x.rem_euclid(m)
 }
 
 extern "C" fn powf(x: f32, y: f32) -> f32 {

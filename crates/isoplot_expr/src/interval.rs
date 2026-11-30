@@ -106,13 +106,6 @@ impl<T: Copy> NewRangeId<T> {
         Self { min, max }
     }
 
-    fn map<U: Copy, F>(&self, mut f: F) -> NewRangeId<U>
-    where
-        F: FnMut(NewValueId<T>) -> NewValueId<U>,
-    {
-        NewRangeId::new(f(self.min), f(self.max))
-    }
-
     fn parts(&self) -> [NewValueId<T>; 2] {
         [self.min, self.max]
     }
@@ -369,8 +362,30 @@ impl<'a> Translator<'a> {
                 )
             }
 
-            Instr::Xor(_, _) => {
-                todo!()
+            Instr::Xor(lhs, rhs) => {
+                let [a, b] = self.v_bool(lhs).parts();
+                let [c, d] = self.v_bool(rhs).parts();
+
+                let all_ne = {
+                    let t_1 = self.builder.not(b);
+                    let t_2 = self.builder.not(d);
+                    let t_3 = self.builder.and(a, t_2);
+                    let t_4 = self.builder.and(c, t_1);
+                    self.builder.or(t_3, t_4)
+                };
+
+                let any_ne = {
+                    let t_1 = self.builder.xor(a, b);
+                    let t_2 = self.builder.xor(c, d);
+                    let t_3 = self.builder.xor(a, c);
+                    let t_4 = self.builder.or(t_1, t_2);
+                    self.builder.or(t_4, t_3)
+                };
+
+                (
+                    NewRangeId::new(all_ne, any_ne).into(),
+                    self.builder.or(self.is_poison(lhs), self.is_poison(rhs)),
+                )
             }
 
             Instr::F32FromI32(value) => {
@@ -417,28 +432,37 @@ impl<'a> Translator<'a> {
             Instr::F32Div(lhs, rhs) => {
                 let [c, d] = self.v_f32(rhs).parts();
 
-                let c_0 = self.builder.f32_const(0.0);
-                let c_1 = self.builder.f32_const(1.0);
+                let has_discont = {
+                    let c_0 = self.builder.f32_const(0.0);
+                    let t_1 = self.builder.f32_le(c, c_0);
+                    let t_2 = self.builder.f32_ge(d, c_0);
+                    self.builder.and(t_1, t_2)
+                };
 
-                let c_le_0 = self.builder.f32_le(c, c_0);
-                let d_ge_0 = self.builder.f32_ge(d, c_0);
-
-                let d_zero = self.builder.and(c_le_0, d_ge_0);
-
-                let recip_c = self.builder.f32_div(c_1, c);
-                let recip_d = self.builder.f32_div(c_1, d);
-
-                let min_recip = self.builder.f32_min(recip_c, recip_d);
-                let max_recip = self.builder.f32_max(recip_c, recip_d);
+                let [min_recip, max_recip] = {
+                    let c_1 = self.builder.f32_const(1.0);
+                    let t_1 = self.builder.f32_div(c_1, c);
+                    let t_2 = self.builder.f32_div(c_1, d);
+                    [
+                        self.builder.f32_min(t_1, t_2),
+                        self.builder.f32_max(t_1, t_2),
+                    ]
+                };
 
                 let inherits_poison = self.builder.or(self.is_poison(lhs), self.is_poison(rhs));
 
                 (
                     self.mul_interval(self.v_f32(lhs), NewRangeId::new(min_recip, max_recip))
                         .into(),
-                    self.builder.or(d_zero, inherits_poison),
+                    self.builder.or(has_discont, inherits_poison),
                 )
             }
+
+            // Implement properly?
+            Instr::F32Rem(lhs, rhs) => (
+                NewRangeId::new(self.builder.f32_const(0.0), self.v_f32(rhs).max).into(),
+                self.builder.or(self.is_poison(lhs), self.is_poison(rhs)),
+            ),
 
             Instr::F32Neg(value) => {
                 let [a, b] = self.v_f32(value).parts();
@@ -468,11 +492,11 @@ impl<'a> Translator<'a> {
                 let [a, b] = self.v_f32(value).parts();
 
                 let c_min_safe = self.builder.f32_const(MIN_F32_MAGNITUDE);
-                let a_le_0 = self.builder.f32_le(a, c_min_safe);
+                let has_discont = self.builder.f32_le(a, c_min_safe);
 
                 (
                     NewRangeId::new(self.builder.f32_ln(a), self.builder.f32_ln(b)).into(),
-                    self.builder.or(a_le_0, self.is_poison(value)),
+                    self.builder.or(has_discont, self.is_poison(value)),
                 )
             }
 
@@ -480,11 +504,11 @@ impl<'a> Translator<'a> {
                 let [a, b] = self.v_f32(value).parts();
 
                 let c_min_safe = self.builder.f32_const(MIN_F32_MAGNITUDE);
-                let a_le_0 = self.builder.f32_le(a, c_min_safe);
+                let has_discont = self.builder.f32_le(a, c_min_safe);
 
                 (
                     NewRangeId::new(self.builder.f32_lg(a), self.builder.f32_lg(b)).into(),
-                    self.builder.or(a_le_0, self.is_poison(value)),
+                    self.builder.or(has_discont, self.is_poison(value)),
                 )
             }
 
@@ -500,34 +524,38 @@ impl<'a> Translator<'a> {
                 let [a, b] = self.v_f32(base).parts();
                 let n = self.v_i32(p);
 
-                let a_pow_n = self.builder.f32_powi(a, n);
-                let b_pow_n = self.builder.f32_powi(b, n);
+                let c_0_f = self.builder.f32_const(0.0);
 
-                let c_zero_i32 = self.builder.i32_const(0);
-                let n_neg = self.builder.i32_lt(n, c_zero_i32);
+                let base_0 = {
+                    let t_1 = self.builder.f32_le(a, c_0_f);
+                    let t_2 = self.builder.f32_ge(b, c_0_f);
+                    self.builder.and(t_1, t_2)
+                };
 
-                let c_zero_f32 = self.builder.f32_const(0.0);
+                let has_discont = {
+                    let c_0 = self.builder.i32_const(0);
+                    let t_1 = self.builder.i32_lt(n, c_0);
+                    self.builder.and(t_1, base_0)
+                };
 
-                let a_le_0 = self.builder.f32_le(a, c_zero_f32);
-                let b_ge_0 = self.builder.f32_ge(b, c_zero_f32);
+                let [min, max] = {
+                    let a_pow_n = self.builder.f32_powi(a, n);
+                    let b_pow_n = self.builder.f32_powi(b, n);
 
-                let contains_zero = self.builder.and(a_le_0, b_ge_0);
+                    let min_pow = self.builder.f32_min(a_pow_n, b_pow_n);
+                    let max_pow = self.builder.f32_max(a_pow_n, b_pow_n);
 
-                let min = self.builder.f32_min(a_pow_n, b_pow_n);
-                let max = self.builder.f32_max(a_pow_n, b_pow_n);
-
-                let min_0 = self.builder.f32_min(min, c_zero_f32);
-                let max_0 = self.builder.f32_max(max, c_zero_f32);
-
-                let poison_discont = self.builder.and(n_neg, contains_zero);
+                    let t_5 = self.builder.f32_min(min_pow, c_0_f);
+                    let t_6 = self.builder.f32_max(max_pow, c_0_f);
+                    [
+                        self.builder.f32_sel(base_0, t_5, min_pow),
+                        self.builder.f32_sel(base_0, t_6, max_pow),
+                    ]
+                };
 
                 (
-                    NewRangeId::new(
-                        self.builder.f32_sel(contains_zero, min_0, min),
-                        self.builder.f32_sel(contains_zero, max_0, max),
-                    )
-                    .into(),
-                    self.builder.or(poison_discont, self.is_poison(base)),
+                    NewRangeId::new(min, max).into(),
+                    self.builder.or(has_discont, self.is_poison(base)),
                 )
             }
 
@@ -535,8 +563,10 @@ impl<'a> Translator<'a> {
                 let [a, b] = self.v_f32(base).parts();
                 let [c, d] = self.v_f32(p).parts();
 
-                let c_zero = self.builder.f32_const(0.0);
-                let p_neg = self.builder.f32_lt(a, c_zero);
+                let maybe_discont = {
+                    let c_0 = self.builder.f32_const(0.0);
+                    self.builder.f32_lt(a, c_0)
+                };
 
                 let ln_a = self.builder.f32_ln(a);
                 let ln_b = self.builder.f32_ln(b);
@@ -550,7 +580,7 @@ impl<'a> Translator<'a> {
                 (
                     NewRangeId::new(self.builder.f32_exp(min_exp), self.builder.f32_exp(max_exp))
                         .into(),
-                    self.builder.or(inherits_poison, p_neg),
+                    self.builder.or(inherits_poison, maybe_discont),
                 )
             }
 
@@ -576,17 +606,19 @@ impl<'a> Translator<'a> {
                 let [a, b] = self.v_f32(lhs).parts();
                 let [c, d] = self.v_f32(rhs).parts();
 
-                let a_eq_b = self.builder.f32_eq(a, b);
-                let c_eq_d = self.builder.f32_eq(c, d);
-                let a_eq_c = self.builder.f32_eq(a, c);
+                let all_eq = {
+                    let t_1 = self.builder.f32_eq(a, b);
+                    let t_2 = self.builder.f32_eq(c, d);
+                    let t_3 = self.builder.f32_eq(a, c);
+                    let t_4 = self.builder.and(t_1, t_2);
+                    self.builder.and(t_4, t_3)
+                };
 
-                let a_b_c_eq = self.builder.and(a_eq_b, a_eq_c);
-                let all_eq = self.builder.and(a_b_c_eq, c_eq_d);
-
-                let c_le_b = self.builder.f32_le(c, b);
-                let a_le_d = self.builder.f32_le(a, d);
-
-                let any_eq = self.builder.or(c_le_b, a_le_d);
+                let any_eq = {
+                    let t_1 = self.builder.f32_le(c, b);
+                    let t_2 = self.builder.f32_le(a, d);
+                    self.builder.or(t_1, t_2)
+                };
 
                 (
                     NewRangeId::new(all_eq, any_eq).into(),
@@ -598,17 +630,19 @@ impl<'a> Translator<'a> {
                 let [a, b] = self.v_f32(lhs).parts();
                 let [c, d] = self.v_f32(rhs).parts();
 
-                let b_lt_c = self.builder.f32_lt(b, c);
-                let d_lt_a = self.builder.f32_lt(d, a);
+                let none_eq = {
+                    let t_1 = self.builder.f32_lt(b, c);
+                    let t_2 = self.builder.f32_lt(d, a);
+                    self.builder.and(t_1, t_2)
+                };
 
-                let none_eq = self.builder.and(b_lt_c, d_lt_a);
-
-                let a_ne_b = self.builder.f32_ne(a, b);
-                let c_ne_d = self.builder.f32_ne(c, d);
-                let a_ne_c = self.builder.f32_ne(a, c);
-
-                let a_b_c_ne = self.builder.or(a_ne_b, a_ne_c);
-                let any_ne = self.builder.or(a_b_c_ne, c_ne_d);
+                let any_ne = {
+                    let t_1 = self.builder.f32_ne(a, b);
+                    let t_2 = self.builder.f32_ne(c, d);
+                    let t_3 = self.builder.f32_ne(a, c);
+                    let t_4 = self.builder.or(t_1, t_2);
+                    self.builder.or(t_4, t_3)
+                };
 
                 (
                     NewRangeId::new(none_eq, any_ne).into(),
@@ -658,72 +692,173 @@ impl<'a> Translator<'a> {
                 let [a, b] = self.v_f32(v_t).parts();
                 let [c, d] = self.v_f32(v_f).parts();
 
-                let is_true = self.builder.and(any, all);
-
-                let def_min = self.builder.f32_sel(is_true, a, c);
-                let def_max = self.builder.f32_sel(is_true, b, d);
-
+                let def_true = self.builder.and(any, all);
                 let is_n_def = self.builder.xor(any, all);
 
-                let n_def_min = self.builder.f32_min(a, c);
-                let n_def_max = self.builder.f32_max(b, d);
+                let poison_from_v = {
+                    let t_1 = self.is_poison(v_t);
+                    let t_2 = self.is_poison(v_f);
+                    let t_3 = self.bool_sel(def_true, t_1, t_2);
+                    let t_4 = self.builder.or(t_1, t_2);
+                    self.bool_sel(is_n_def, t_4, t_3)
+                };
 
-                let poison_v_t = self.is_poison(v_t);
-                let poison_v_f = self.is_poison(v_f);
+                let [min, max] = {
+                    let def_min = self.builder.f32_sel(def_true, a, c);
+                    let def_max = self.builder.f32_sel(def_true, b, d);
 
-                let poison_v_def = self.bool_sel(is_true, poison_v_t, poison_v_f);
-                let poison_v_n_def = self.builder.or(poison_v_t, poison_v_f);
+                    let n_def_min = self.builder.f32_min(a, c);
+                    let n_def_max = self.builder.f32_max(b, d);
 
-                let poison_v = self.bool_sel(is_n_def, poison_v_n_def, poison_v_def);
-
-                (
-                    NewRangeId::new(
+                    [
                         self.builder.f32_sel(is_n_def, n_def_min, def_min),
                         self.builder.f32_sel(is_n_def, n_def_max, def_max),
-                    )
-                    .into(),
-                    self.builder.or(poison_v, self.is_poison(cond)),
+                    ]
+                };
+
+                (
+                    NewRangeId::new(min, max).into(),
+                    self.builder.or(poison_from_v, self.is_poison(cond)),
                 )
             }
 
             Instr::F32Abs(value) => {
                 let [a, b] = self.v_f32(value).parts();
 
-                let a_abs = self.builder.f32_abs(a);
-                let b_abs = self.builder.f32_abs(b);
+                let c_0 = self.builder.f32_const(0.0);
 
-                let min = self.builder.f32_min(a_abs, b_abs);
-                let max = self.builder.f32_max(a_abs, b_abs);
+                let changes_sign = {
+                    let t_1 = self.builder.f32_lt(a, c_0);
+                    let t_2 = self.builder.f32_gt(b, c_0);
+                    self.builder.and(t_1, t_2)
+                };
 
-                let c_zero = self.builder.f32_const(0.0);
+                let [min, max] = {
+                    let abs_a = self.builder.f32_abs(a);
+                    let abs_b = self.builder.f32_abs(b);
 
-                let a_lt_0 = self.builder.f32_lt(a, c_zero);
-                let b_gt_0 = self.builder.f32_gt(b, c_zero);
+                    let abs_min = self.builder.f32_min(abs_a, abs_b);
+                    let abs_max = self.builder.f32_max(abs_a, abs_b);
 
-                let changes_sign = self.builder.and(a_lt_0, b_gt_0);
+                    [self.builder.f32_sel(changes_sign, c_0, abs_min), abs_max]
+                };
+
+                (NewRangeId::new(min, max).into(), self.is_poison(value))
+            }
+
+            Instr::F32Sin(value) => {
+                let [a, b] = self.v_f32(value).parts();
+
+                let [a_s, b_s] = {
+                    let c_frac_pi_2 = self.builder.f32_const(core::f32::consts::FRAC_PI_2);
+                    [
+                        self.builder.f32_sub(a, c_frac_pi_2),
+                        self.builder.f32_sub(b, c_frac_pi_2),
+                    ]
+                };
 
                 (
-                    NewRangeId::new(self.builder.f32_sel(changes_sign, c_zero, min), max).into(),
+                    self.cos_interval(NewRangeId::new(a_s, b_s)).into(),
                     self.is_poison(value),
                 )
             }
 
-            Instr::F32Sin(_) => {
-                todo!()
+            Instr::F32Cos(value) => (
+                self.cos_interval(self.v_f32(value)).into(),
+                self.is_poison(value),
+            ),
+
+            Instr::F32Tan(value) => {
+                let [a, b] = self.v_f32(value).parts();
+
+                let has_discont = {
+                    let c_frac_pi_2 = self.builder.f32_const(core::f32::consts::FRAC_PI_2);
+                    let a_s = self.builder.f32_add(a, c_frac_pi_2);
+                    let b_s = self.builder.f32_add(b, c_frac_pi_2);
+
+                    let c_pi = self.builder.f32_const(core::f32::consts::PI);
+                    let a_r = self.builder.f32_rem(a_s, c_pi);
+                    let b_r = self.builder.f32_rem(b_s, c_pi);
+
+                    let t_3 = self.builder.f32_gt(a_r, b_r);
+                    let t_4 = self.builder.f32_sub(b, a);
+                    let t_5 = self.builder.f32_ge(t_4, c_pi);
+                    self.builder.or(t_3, t_5)
+                };
+
+                let tan_a = self.builder.f32_tan(a);
+                let tan_b = self.builder.f32_tan(b);
+
+                (
+                    NewRangeId::new(tan_a, tan_b).into(),
+                    self.builder.or(has_discont, self.is_poison(value)),
+                )
             }
 
-            Instr::F32Cos(_) => {
-                todo!()
-            }
+            Instr::F32Cot(value) => {
+                let [a, b] = self.v_f32(value).parts();
 
-            Instr::F32Tan(_) => {
-                todo!()
-            }
+                let has_discont = {
+                    let c_pi = self.builder.f32_const(core::f32::consts::PI);
+                    let a_r = self.builder.f32_rem(a, c_pi);
+                    let b_r = self.builder.f32_rem(b, c_pi);
 
-            Instr::F32Cot(_) => {
-                todo!()
+                    let t_3 = self.builder.f32_gt(a_r, b_r);
+                    let t_4 = self.builder.f32_sub(b, a);
+                    let t_5 = self.builder.f32_ge(t_4, c_pi);
+                    self.builder.or(t_3, t_5)
+                };
+
+                let cot_a = self.builder.f32_cot(a);
+                let cot_b = self.builder.f32_cot(b);
+
+                (
+                    NewRangeId::new(cot_b, cot_a).into(),
+                    self.builder.or(has_discont, self.is_poison(value)),
+                )
             }
         }
+    }
+
+    fn cos_interval(&mut self, value: NewRangeId<f32>) -> NewRangeId<f32> {
+        let [a, b] = value.parts();
+
+        let c_tau = self.builder.f32_const(core::f32::consts::TAU);
+        let [a_r, b_r] = { [a, b].map(|v| self.builder.f32_rem(v, c_tau)) };
+
+        let has_max_pole = {
+            let t_1 = self.builder.f32_sub(b, a);
+            let t_2 = self.builder.f32_ge(t_1, c_tau);
+            let t_3 = self.builder.f32_gt(a_r, b_r);
+            self.builder.or(t_2, t_3)
+        };
+
+        let has_min_pole = {
+            let c_pi = self.builder.f32_const(core::f32::consts::PI);
+            let t_1 = self.builder.f32_le(a_r, c_pi);
+            let t_2 = self.builder.f32_ge(b_r, c_pi);
+            let t_3 = self.builder.or(t_1, t_2);
+            let t_4 = self.builder.and(t_1, t_2);
+            let t_5 = self.builder.and(has_max_pole, t_3);
+            self.builder.or(t_4, t_5)
+        };
+
+        let [min_cos, max_cos] = {
+            let cos_a = self.builder.f32_cos(a);
+            let cos_b = self.builder.f32_cos(b);
+            [
+                self.builder.f32_min(cos_a, cos_b),
+                self.builder.f32_max(cos_a, cos_b),
+            ]
+        };
+
+        let c_neg_1 = self.builder.f32_const(-1.0);
+        let c_1 = self.builder.f32_const(1.0);
+
+        NewRangeId::new(
+            self.builder.f32_sel(has_min_pole, c_neg_1, min_cos),
+            self.builder.f32_sel(has_max_pole, c_1, max_cos),
+        )
     }
 
     fn mul_interval(&mut self, lhs: NewRangeId<f32>, rhs: NewRangeId<f32>) -> NewRangeId<f32> {
@@ -777,6 +912,8 @@ impl<'a> Translator<'a> {
 
 #[cfg(test)]
 mod tests {
+    use core::f32;
+
     use super::*;
     use crate::{
         backend::Fallback,
@@ -812,12 +949,15 @@ mod tests {
         b.build().unwrap()
     }
 
-    fn assert_close(actual: Interval<f32>, expected: Interval<f32>) {
-        assert!(
-            (actual.min() - expected.min()).abs() < 1e-5
-                && (actual.max() - expected.max()).abs() < 1e-5,
-            "expected {expected:?}, got {actual:?}"
-        );
+    macro_rules! assert_close {
+        ($actual:expr, $expected:expr $(,)?) => {{
+            let (actual, expected) = ($actual, $expected);
+            assert!(
+                (actual.min() - expected.min()).abs() < 1e-5
+                    && (actual.max() - expected.max()).abs() < 1e-5,
+                "expected {expected:?}, got {actual:?}"
+            );
+        }};
     }
 
     fn interval(min: f32, max: f32) -> Interval<f32> {
@@ -890,32 +1030,32 @@ mod tests {
     fn test_f32_div() {
         let tape = bin_op(TapeBuilder::f32_div);
 
-        assert_close(
+        assert_close!(
             eval(&tape, &[interval(1.0, 2.0), interval(2.0, 4.0)]),
             interval(0.25, 1.0),
         );
 
-        assert_close(
+        assert_close!(
             eval(&tape, &[interval(1.0, 2.0), interval(-4.0, -2.0)]),
             interval(-1.0, -0.25),
         );
 
-        assert_close(
+        assert_close!(
             eval(&tape, &[interval(-2.0, -1.0), interval(2.0, 4.0)]),
             interval(-1.0, -0.25),
         );
 
-        assert_close(
+        assert_close!(
             eval(&tape, &[interval(-2.0, -1.0), interval(-4.0, -2.0)]),
             interval(0.25, 1.0),
         );
 
-        assert_close(
+        assert_close!(
             eval(&tape, &[interval(-2.0, 1.0), interval(2.0, 4.0)]),
             interval(-1.0, 0.5),
         );
 
-        assert_close(
+        assert_close!(
             eval(&tape, &[interval(-2.0, 1.0), interval(-4.0, -2.0)]),
             interval(-0.5, 1.0),
         );
@@ -970,12 +1110,12 @@ mod tests {
     fn test_f32_powf() {
         let tape = bin_op(TapeBuilder::f32_powf);
 
-        assert_close(
+        assert_close!(
             eval(&tape, &[interval(1.0, 2.0), interval(2.0, 3.0)]),
             interval(1.0, 8.0),
         );
 
-        assert_close(
+        assert_close!(
             eval(&tape, &[interval(2.0, 4.0), interval(-1.0, 0.5)]),
             interval(0.25, 2.0),
         );
@@ -993,75 +1133,106 @@ mod tests {
         );
     }
 
-    // #[test]
-    // fn transcendental() {
-    //     assert_close(
-    //         eval(&unary(TapeBuilder::f32_exp), &[interval(0.0, 1.0)]),
-    //         interval(1.0, 1f32.exp()),
-    //     );
-    //     assert_close(
-    //         eval(&unary(TapeBuilder::f32_ln), &[interval(1.0, 4.0)]),
-    //         interval(0.0, 4f32.ln()),
-    //     );
-    //     assert_close(
-    //         eval(&unary(TapeBuilder::f32_lg), &[interval(1.0, 100.0)]),
-    //         interval(0.0, 2.0),
-    //     );
+    #[test]
+    fn test_f32_exp_ln_lg() {
+        let exp = un_op(TapeBuilder::f32_exp);
+        let ln = un_op(TapeBuilder::f32_ln);
+        let lg = un_op(TapeBuilder::f32_lg);
 
-    //     let lowest = MIN_F32_MAGNITUDE.ln();
+        assert_eq!(eval(&exp, &[interval(0.0, 1.0)]), interval(1.0, 1f32.exp()));
+        assert_eq!(
+            eval(&exp, &[interval(-5.0, 5.0)]),
+            interval((-5f32).exp(), 5f32.exp()),
+        );
 
-    //     let ln = bounds(&unary(TapeBuilder::f32_ln), &[interval(-1.0, 4.0)]);
-    //     assert!(ln.get().is_none());
-    //     assert_close(ln.interval, interval(lowest, 4f32.ln()));
+        assert_eq!(eval(&ln, &[interval(1.0, 4.0)]), interval(0.0, 4f32.ln()));
+        assert_eq!(
+            eval(&ln, &[interval(0.5, 4.0)]),
+            interval(0.5f32.ln(), 4f32.ln()),
+        );
+        assert!(eval(&ln, &[interval(0.0, 10.0)]).min().is_nan());
+        assert!(eval(&ln, &[interval(-1.0, 10.0)]).min().is_nan());
 
-    //     let ln = bounds(&unary(TapeBuilder::f32_ln), &[interval(-2.0, -1.0)]);
-    //     assert!(ln.get().is_none());
-    //     assert_close(ln.interval, interval(lowest, lowest));
+        assert_eq!(
+            eval(&lg, &[interval(1.0, 4.0)]),
+            interval(0.0, 4f32.log10()),
+        );
+        assert_eq!(
+            eval(&lg, &[interval(0.5, 4.0)]),
+            interval(0.5f32.log10(), 4f32.log10()),
+        );
+        assert!(eval(&lg, &[interval(0.0, 10.0)]).min().is_nan());
+        assert!(eval(&lg, &[interval(-1.0, 10.0)]).min().is_nan());
+    }
 
-    //     assert!(poisoned(&unary(TapeBuilder::f32_lg), &[interval(0.0, 1.0)]));
+    #[test]
+    fn test_f32_sin_cos() {
+        let sin = un_op(TapeBuilder::f32_sin);
+        let cos = un_op(TapeBuilder::f32_cos);
 
-    //     let sin = unary(TapeBuilder::f32_sin);
-    //     assert_close(
-    //         eval(&sin, &[interval(0.0, 0.2)]),
-    //         interval(0.0, 0.2f32.sin()),
-    //     );
-    //     assert_close(eval(&sin, &[interval(1.0, 2.0)]), interval(1f32.sin(), 1.0));
-    //     assert_close(
-    //         eval(&sin, &[interval(3.0, 5.0)]),
-    //         interval(-1.0, 3f32.sin()),
-    //     );
-    //     assert_eq!(eval(&sin, &[interval(-100.0, 100.0)]), interval(-1.0, 1.0));
+        assert_close!(
+            eval(&sin, &[interval(0.0, 0.2)]),
+            interval(0.0, 0.2f32.sin())
+        );
+        assert_close!(
+            eval(&sin, &[interval(0.2, 0.5)]),
+            interval(0.2f32.sin(), 0.5f32.sin())
+        );
+        assert_close!(eval(&sin, &[interval(0.0, 2.0)]), interval(0.0, 1.0));
+        assert_close!(eval(&sin, &[interval(-2.0, 0.0)]), interval(-1.0, 0.0));
+        assert_close!(eval(&sin, &[interval(-2.0, 2.0)]), interval(-1.0, 1.0));
 
-    //     let cos = unary(TapeBuilder::f32_cos);
-    //     assert_close(
-    //         eval(&cos, &[interval(-0.1, 0.1)]),
-    //         interval(0.1f32.cos(), 1.0),
-    //     );
-    //     assert_close(
-    //         eval(&cos, &[interval(1.0, 2.0)]),
-    //         interval(2f32.cos(), 1f32.cos()),
-    //     );
-    //     assert_close(eval(&cos, &[interval(3.0, 7.0)]), interval(-1.0, 1.0));
-    // }
+        assert_eq!(
+            eval(&cos, &[interval(0.0, 0.2)]),
+            interval(0.2f32.cos(), 1.0)
+        );
+        assert_eq!(
+            eval(&cos, &[interval(0.2, 0.5)]),
+            interval(0.5f32.cos(), 0.2f32.cos())
+        );
+        assert_eq!(
+            eval(&cos, &[interval(0.0, 2.0)]),
+            interval(2.0f32.cos(), 1.0)
+        );
+        assert_eq!(
+            eval(&cos, &[interval(0.0, core::f32::consts::PI)]),
+            interval(-1.0, 1.0)
+        );
+        assert_eq!(
+            eval(&cos, &[interval(0.0, core::f32::consts::TAU)]),
+            interval(-1.0, 1.0)
+        );
+    }
 
-    // #[test]
-    // fn tangent() {
-    //     let tan = unary(TapeBuilder::f32_tan);
-    //     assert_close(eval(&tan, &[interval(0.0, 1.0)]), interval(0.0, 1f32.tan()));
-    //     assert_close(
-    //         eval(&tan, &[interval(-1.0, -0.5)]),
-    //         interval((-1f32).tan(), (-0.5f32).tan()),
-    //     );
-    //     assert!(poisoned(&tan, &[interval(1.0, 2.0)]));
-    //     assert!(poisoned(&tan, &[interval(0.0, 4.0)]));
+    #[test]
+    fn test_f32_tan_cot() {
+        let tan = un_op(TapeBuilder::f32_tan);
+        let cot = un_op(TapeBuilder::f32_cot);
 
-    //     let cot = unary(TapeBuilder::f32_cot);
-    //     assert_close(
-    //         eval(&cot, &[interval(0.5, 1.0)]),
-    //         interval(1f32.tan().recip(), 0.5f32.tan().recip()),
-    //     );
-    //     assert!(poisoned(&cot, &[interval(-0.5, 0.5)]));
-    // }
+        assert_eq!(
+            eval(&tan, &[interval(0.0, 0.2)]),
+            interval(0.0, 0.2f32.tan())
+        );
+        assert_eq!(
+            eval(&tan, &[interval(0.2, 0.5)]),
+            interval(0.2f32.tan(), 0.5f32.tan())
+        );
+        assert_eq!(
+            eval(&tan, &[interval(-0.5, 0.5)]),
+            interval(-0.5f32.tan(), 0.5f32.tan())
+        );
+        assert!(eval(&tan, &[interval(1.0, 2.0)]).min().is_nan());
+
+        assert_eq!(
+            eval(&cot, &[interval(1.0, 1.5)]),
+            interval(1.5f32.tan().recip(), 1.0f32.tan().recip())
+        );
+        assert_eq!(
+            eval(&cot, &[interval(0.5, 1.0)]),
+            interval(1.0f32.tan().recip(), 0.5f32.tan().recip())
+        );
+        assert!(eval(&cot, &[interval(2.5, 3.5)]).min().is_nan());
+    }
 
     #[test]
     fn test_f32_sel() {
