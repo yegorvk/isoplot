@@ -1,10 +1,9 @@
 use std::array;
 
-use isoplot_expr::{
-    Artifact, CompileError, Cranelift, Diagnostic, Dual, Evaluate, FieldType, Interval, Shape,
-};
+use isoplot_expr::{CompileError, Cranelift, Diagnostic, Evaluate, compile};
 use isoplot_math::Vec3;
 use isoplot_mesh::{NormalField, ScalarField};
+use isoplot_tape::{Dual, Interval};
 
 const MIN_NORMAL_ALIGNMENT: f32 = 0.98;
 
@@ -17,24 +16,14 @@ pub struct Equation {
 
 impl Equation {
     pub fn new(equation: &str) -> Result<Self, CompileError> {
-        let artifact = Artifact::compile(
-            &Shape {
-                params: &[
-                    ("x", FieldType::F32),
-                    ("y", FieldType::F32),
-                    ("z", FieldType::F32),
-                ],
-            },
-            equation,
-        )?;
-
-        let grad = artifact.lower_autodiff();
-
+        let tape = compile(&["x", "y", "z"], equation)?;
+        let grad = tape.lower_autodiff();
+        //panic!("{:#?}", tape.lower_autodiff());
         Ok(Self {
             grad_bounds: Cranelift::new(&grad.lower_interval()),
             grad: Cranelift::new(&grad),
-            bounds: Cranelift::new(&artifact.lower_interval()),
-            field: Cranelift::new(&artifact),
+            bounds: Cranelift::new(&tape.lower_interval()),
+            field: Cranelift::new(&tape),
         })
     }
 
@@ -131,7 +120,7 @@ impl ScalarField for Equation {
 
         (0..8u8).all(|i| {
             let pick = |x: Interval<f32>, bit: u8| {
-                if i & bit != 0 { x.max() } else { x.min() }
+                if i & bit != 0 { x.max } else { x.min }
             };
 
             let vertex = Vec3::from(array::from_fn(|i| pick(g[i], 1 << i)));

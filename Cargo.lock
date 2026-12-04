@@ -3431,6 +3431,7 @@ dependencies = [
  "isoplot-expr",
  "isoplot-math",
  "isoplot-mesh",
+ "isoplot-tape",
  "log",
 ]
 
@@ -3460,7 +3461,6 @@ dependencies = [
  "bytemuck",
  "derive-where",
  "fearless_simd",
- "fearless_simd_macros",
 ]
 
 [[package]]
@@ -3478,6 +3478,9 @@ dependencies = [
 [[package]]
 name = "isoplot-tape"
 version = "0.1.0"
+dependencies = [
+ "derive-where",
+]
 
 [[package]]
 name = "itertools"

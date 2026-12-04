@@ -1,4 +1,8 @@
-use std::{fmt, marker::PhantomData};
+use crate::schema::ValueType;
+use std::{
+    fmt::{self, Debug, Display},
+    marker::PhantomData,
+};
 
 mod seal {
     pub trait Sealed {}
@@ -9,28 +13,27 @@ impl Sealed for i32 {}
 impl Sealed for bool {}
 impl Sealed for f32 {}
 
-/// A value type
-#[derive(Copy, Clone, Eq, PartialEq, Debug)]
-pub enum ValueType {
-    I32,
-    Bool,
-    F32,
-}
-
-pub trait ValueRepr: Copy + Sealed {
+pub trait ValueRepr: Copy + Display + Sealed {
+    /// The corresponding native Rust type
     const TYPE: ValueType;
+
+    /// A debug print name (e.g., `f32`)
+    const DEBUG_NAME: &str;
 }
 
 impl ValueRepr for i32 {
     const TYPE: ValueType = ValueType::I32;
+    const DEBUG_NAME: &str = "i32";
 }
 
 impl ValueRepr for bool {
     const TYPE: ValueType = ValueType::Bool;
+    const DEBUG_NAME: &str = "bool";
 }
 
 impl ValueRepr for f32 {
     const TYPE: ValueType = ValueType::F32;
+    const DEBUG_NAME: &str = "f32";
 }
 
 #[derive(Copy, Clone, Eq, PartialEq, Debug)]
@@ -41,12 +44,8 @@ impl RawValueId {
         Self(index.try_into().unwrap())
     }
 
-    pub(super) fn index(self) -> usize {
+    pub(super) fn as_usize(self) -> usize {
         self.0 as usize
-    }
-
-    fn shifted(self, delta: u16) -> Self {
-        Self(self.0 + delta)
     }
 }
 
@@ -65,16 +64,12 @@ impl<T: ValueRepr> ValueId<T> {
         }
     }
 
-    fn shifted(self, delta: u16) -> Self {
-        Self::from_raw_id(self.id.shifted(delta))
-    }
-
     /// Returns the instruction index in the tape.
     pub fn index(self) -> usize {
-        self.id.index()
+        self.id.as_usize()
     }
 
-    pub fn erased(self) -> AnyValueId {
+    pub fn as_erased(self) -> AnyValueId {
         AnyValueId {
             id: self.id,
             ty: T::TYPE,
@@ -106,6 +101,54 @@ impl fmt::Debug for ValueId<f32> {
     }
 }
 
+#[derive(Copy, Clone)]
+pub struct ExtConstId<T> {
+    pub id: u32,
+    _marker: PhantomData<fn() -> T>,
+}
+
+#[derive(Copy, Clone)]
+pub enum ConstSlot<T> {
+    Inline(T),
+    Ext(ExtConstId<T>),
+}
+
+impl<T> ConstSlot<T> {
+    pub fn unwrap_inline(self) -> T {
+        match self {
+            ConstSlot::Inline(value) => value,
+            ConstSlot::Ext(_) => panic!("not an inline constant"),
+        }
+    }
+}
+
+impl From<i32> for ConstSlot<i32> {
+    fn from(value: i32) -> Self {
+        Self::Inline(value)
+    }
+}
+
+impl From<bool> for ConstSlot<bool> {
+    fn from(value: bool) -> Self {
+        Self::Inline(value)
+    }
+}
+
+impl From<f32> for ConstSlot<f32> {
+    fn from(value: f32) -> Self {
+        Self::Inline(value)
+    }
+}
+
+impl<T: ValueRepr> Debug for ConstSlot<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Inline(v) => write!(f, "ConstSlot<{}>({v})", T::DEBUG_NAME),
+            Self::Ext(id) => write!(f, "ConstSlot<{}>(id = {})", T::DEBUG_NAME, id.id),
+        }
+    }
+}
+
 /// A value id whose type is only known at runtime
 #[derive(Copy, Clone, Eq, PartialEq, Debug)]
 pub struct AnyValueId {
@@ -114,12 +157,11 @@ pub struct AnyValueId {
 }
 
 impl AnyValueId {
-    /// Returns the instruction index in the tape.
     pub fn index(self) -> usize {
-        self.id.index()
+        self.id.as_usize()
     }
 
-    pub fn typed<T: ValueRepr>(self) -> Option<ValueId<T>> {
+    pub fn as_typed<T: ValueRepr>(self) -> Option<ValueId<T>> {
         (self.ty == T::TYPE).then(|| ValueId::from_raw_id(self.id))
     }
 }
@@ -164,54 +206,43 @@ impl<T: ValueRepr> NewValueId<T> {
 
     /// Returns the instruction index in the tape.
     pub fn index(self) -> usize {
-        self.id.index()
+        self.id.as_usize()
     }
 }
 
-/// An instruction together with the id of the value it produces
-#[derive(Copy, Clone, Debug)]
-pub struct InstrRef {
-    pub(super) id: RawValueId,
-    pub(super) instr: Instr,
+#[derive(Copy, Clone, Eq, PartialEq, Debug)]
+pub struct ParamIndex(pub u8);
+
+impl ParamIndex {
+    pub(crate) fn as_usize(self) -> usize {
+        self.0 as usize
+    }
 }
 
-impl InstrRef {
-    pub(super) fn new(id: impl Into<RawValueId>, instr: Instr) -> Self {
-        Self {
-            id: id.into(),
-            instr,
-        }
-    }
-
-    pub fn instr(&self) -> Instr {
-        self.instr
-    }
-
-    pub fn id(&self) -> AnyValueId {
-        AnyValueId {
-            id: self.id,
-            ty: self.instr.result_type(),
-        }
-    }
-
-    pub fn index(&self) -> usize {
-        self.id.index()
+impl From<u8> for ParamIndex {
+    fn from(value: u8) -> Self {
+        Self(value)
     }
 }
 
 #[derive(Copy, Clone, Debug)]
 pub enum Instr {
     // Constants
-    I32Const(i32),
-    BoolConst(bool),
-    F32Const(f32),
+    I32Const(ConstSlot<i32>),
+    BoolConst(ConstSlot<bool>),
+    F32Const(ConstSlot<f32>),
 
-    // Identity copies
-    CopyI32(ValueId<i32>),
-    CopyBool(ValueId<bool>),
-    CopyF32(ValueId<f32>),
+    // Params
+    I32Param(ParamIndex),
+    BoolParam(ParamIndex),
+    F32Param(ParamIndex),
 
-    // Basic `i32` operations
+    // Copies
+    I32Copy(ValueId<i32>),
+    BoolCopy(ValueId<bool>),
+    F32Copy(ValueId<f32>),
+
+    // `i32` math operations
     I32Add(ValueId<i32>, ValueId<i32>),
     I32Sub(ValueId<i32>, ValueId<i32>),
     I32Mul(ValueId<i32>, ValueId<i32>),
@@ -224,22 +255,31 @@ pub enum Instr {
     I32Gt(ValueId<i32>, ValueId<i32>),
     I32Ge(ValueId<i32>, ValueId<i32>),
 
-    // Basic `bool` operations
+    // Logical operations
     Not(ValueId<bool>),
     And(ValueId<bool>, ValueId<bool>),
     Or(ValueId<bool>, ValueId<bool>),
     Xor(ValueId<bool>, ValueId<bool>),
 
-    // Conversions
+    // Casts
     I32FromBool(ValueId<bool>),
     F32FromI32(ValueId<i32>),
     F32FromBool(ValueId<bool>),
 
-    // Basic `f32` operations
+    // `f32` unary math operations
     F32Neg(ValueId<f32>),
     F32Abs(ValueId<f32>),
     F32Sign(ValueId<f32>),
     F32Floor(ValueId<f32>),
+    F32Exp(ValueId<f32>),
+    F32Ln(ValueId<f32>),
+    F32Lg(ValueId<f32>),
+    F32Sin(ValueId<f32>),
+    F32Cos(ValueId<f32>),
+    F32Tan(ValueId<f32>),
+    F32Cot(ValueId<f32>),
+
+    // `f32` binary math operations
     F32Add(ValueId<f32>, ValueId<f32>),
     F32Sub(ValueId<f32>, ValueId<f32>),
     F32Mul(ValueId<f32>, ValueId<f32>),
@@ -250,15 +290,6 @@ pub enum Instr {
     F32Powf(ValueId<f32>, ValueId<f32>),
     F32Powi(ValueId<f32>, ValueId<i32>),
 
-    // Common `f32` math functions
-    F32Exp(ValueId<f32>),
-    F32Ln(ValueId<f32>),
-    F32Lg(ValueId<f32>),
-    F32Sin(ValueId<f32>),
-    F32Cos(ValueId<f32>),
-    F32Tan(ValueId<f32>),
-    F32Cot(ValueId<f32>),
-
     // `f32` comparison operations
     F32Eq(ValueId<f32>, ValueId<f32>),
     F32Ne(ValueId<f32>, ValueId<f32>),
@@ -267,16 +298,20 @@ pub enum Instr {
     F32Gt(ValueId<f32>, ValueId<f32>),
     F32Ge(ValueId<f32>, ValueId<f32>),
 
+    // Degenerate value handling
+    F32IsPoison(ValueId<f32>),
+
     // Branchless select (cond, v_true, v_false)
     I32Sel(ValueId<bool>, ValueId<i32>, ValueId<i32>),
     F32Sel(ValueId<bool>, ValueId<f32>, ValueId<f32>),
 }
 
 impl Instr {
-    pub fn result_type(&self) -> ValueType {
+    pub fn result_ty(&self) -> ValueType {
         match self {
             Instr::I32Const(_)
-            | Instr::CopyI32(_)
+            | Instr::I32Param(_)
+            | Instr::I32Copy(_)
             | Instr::I32Add(..)
             | Instr::I32Sub(..)
             | Instr::I32Mul(..)
@@ -284,7 +319,8 @@ impl Instr {
             | Instr::I32Sel(..) => ValueType::I32,
 
             Instr::BoolConst(_)
-            | Instr::CopyBool(_)
+            | Instr::BoolParam(_)
+            | Instr::BoolCopy(_)
             | Instr::I32Eq(..)
             | Instr::I32Ne(..)
             | Instr::I32Lt(..)
@@ -300,10 +336,12 @@ impl Instr {
             | Instr::F32Lt(..)
             | Instr::F32Le(..)
             | Instr::F32Gt(..)
-            | Instr::F32Ge(..) => ValueType::Bool,
+            | Instr::F32Ge(..)
+            | Instr::F32IsPoison(_) => ValueType::Bool,
 
             Instr::F32Const(_)
-            | Instr::CopyF32(_)
+            | Instr::F32Param(_)
+            | Instr::F32Copy(_)
             | Instr::F32FromI32(_)
             | Instr::F32FromBool(_)
             | Instr::F32Sel(..)
@@ -332,27 +370,32 @@ impl Instr {
 
     pub fn sources(self) -> impl Iterator<Item = AnyValueId> {
         let ids: [Option<AnyValueId>; 3] = match self {
-            Instr::I32Const(_) | Instr::BoolConst(_) | Instr::F32Const(_) => [None; 3],
+            Instr::I32Const(_)
+            | Instr::BoolConst(_)
+            | Instr::F32Const(_)
+            | Instr::I32Param(_)
+            | Instr::BoolParam(_)
+            | Instr::F32Param(_) => [None; 3],
 
-            Instr::CopyI32(src) | Instr::F32FromI32(src) => [Some(src.erased()), None, None],
+            Instr::I32Copy(v) | Instr::F32FromI32(v) => [Some(v.as_erased()), None, None],
 
-            Instr::CopyBool(src)
-            | Instr::Not(src)
-            | Instr::I32FromBool(src)
-            | Instr::F32FromBool(src) => [Some(src.erased()), None, None],
+            Instr::BoolCopy(v) | Instr::Not(v) | Instr::I32FromBool(v) | Instr::F32FromBool(v) => {
+                [Some(v.as_erased()), None, None]
+            }
 
-            Instr::CopyF32(src)
-            | Instr::F32Neg(src)
-            | Instr::F32Abs(src)
-            | Instr::F32Sign(src)
-            | Instr::F32Floor(src)
-            | Instr::F32Exp(src)
-            | Instr::F32Ln(src)
-            | Instr::F32Lg(src)
-            | Instr::F32Sin(src)
-            | Instr::F32Cos(src)
-            | Instr::F32Tan(src)
-            | Instr::F32Cot(src) => [Some(src.erased()), None, None],
+            Instr::F32Copy(v)
+            | Instr::F32Neg(v)
+            | Instr::F32Abs(v)
+            | Instr::F32Sign(v)
+            | Instr::F32Floor(v)
+            | Instr::F32Exp(v)
+            | Instr::F32Ln(v)
+            | Instr::F32Lg(v)
+            | Instr::F32Sin(v)
+            | Instr::F32Cos(v)
+            | Instr::F32Tan(v)
+            | Instr::F32Cot(v)
+            | Instr::F32IsPoison(v) => [Some(v.as_erased()), None, None],
 
             Instr::I32Add(lhs, rhs)
             | Instr::I32Sub(lhs, rhs)
@@ -362,10 +405,10 @@ impl Instr {
             | Instr::I32Lt(lhs, rhs)
             | Instr::I32Le(lhs, rhs)
             | Instr::I32Gt(lhs, rhs)
-            | Instr::I32Ge(lhs, rhs) => [Some(lhs.erased()), Some(rhs.erased()), None],
+            | Instr::I32Ge(lhs, rhs) => [Some(lhs.as_erased()), Some(rhs.as_erased()), None],
 
             Instr::And(lhs, rhs) | Instr::Or(lhs, rhs) | Instr::Xor(lhs, rhs) => {
-                [Some(lhs.erased()), Some(rhs.erased()), None]
+                [Some(lhs.as_erased()), Some(rhs.as_erased()), None]
             }
 
             Instr::F32Add(lhs, rhs)
@@ -381,93 +424,22 @@ impl Instr {
             | Instr::F32Lt(lhs, rhs)
             | Instr::F32Le(lhs, rhs)
             | Instr::F32Gt(lhs, rhs)
-            | Instr::F32Ge(lhs, rhs) => [Some(lhs.erased()), Some(rhs.erased()), None],
+            | Instr::F32Ge(lhs, rhs) => [Some(lhs.as_erased()), Some(rhs.as_erased()), None],
 
-            Instr::F32Powi(lhs, rhs) => [Some(lhs.erased()), Some(rhs.erased()), None],
+            Instr::F32Powi(lhs, rhs) => [Some(lhs.as_erased()), Some(rhs.as_erased()), None],
 
             Instr::I32Sel(cond, v_true, v_false) => [
-                Some(cond.erased()),
-                Some(v_true.erased()),
-                Some(v_false.erased()),
+                Some(cond.as_erased()),
+                Some(v_true.as_erased()),
+                Some(v_false.as_erased()),
             ],
             Instr::F32Sel(cond, v_true, v_false) => [
-                Some(cond.erased()),
-                Some(v_true.erased()),
-                Some(v_false.erased()),
+                Some(cond.as_erased()),
+                Some(v_true.as_erased()),
+                Some(v_false.as_erased()),
             ],
         };
 
         ids.into_iter().flatten()
-    }
-
-    pub(super) fn shifted_ids(self, new_base: impl Into<RawValueId>) -> Self {
-        let offset = new_base.into().0;
-        match self {
-            Instr::I32Const(_) | Instr::BoolConst(_) | Instr::F32Const(_) => self,
-
-            Instr::CopyI32(src) => Instr::CopyI32(src.shifted(offset)),
-            Instr::CopyBool(src) => Instr::CopyBool(src.shifted(offset)),
-            Instr::CopyF32(src) => Instr::CopyF32(src.shifted(offset)),
-
-            Instr::I32Add(lhs, rhs) => Instr::I32Add(lhs.shifted(offset), rhs.shifted(offset)),
-            Instr::I32Sub(lhs, rhs) => Instr::I32Sub(lhs.shifted(offset), rhs.shifted(offset)),
-            Instr::I32Mul(lhs, rhs) => Instr::I32Mul(lhs.shifted(offset), rhs.shifted(offset)),
-
-            Instr::I32Eq(lhs, rhs) => Instr::I32Eq(lhs.shifted(offset), rhs.shifted(offset)),
-            Instr::I32Ne(lhs, rhs) => Instr::I32Ne(lhs.shifted(offset), rhs.shifted(offset)),
-            Instr::I32Lt(lhs, rhs) => Instr::I32Lt(lhs.shifted(offset), rhs.shifted(offset)),
-            Instr::I32Le(lhs, rhs) => Instr::I32Le(lhs.shifted(offset), rhs.shifted(offset)),
-            Instr::I32Gt(lhs, rhs) => Instr::I32Gt(lhs.shifted(offset), rhs.shifted(offset)),
-            Instr::I32Ge(lhs, rhs) => Instr::I32Ge(lhs.shifted(offset), rhs.shifted(offset)),
-
-            Instr::Not(src) => Instr::Not(src.shifted(offset)),
-            Instr::And(lhs, rhs) => Instr::And(lhs.shifted(offset), rhs.shifted(offset)),
-            Instr::Or(lhs, rhs) => Instr::Or(lhs.shifted(offset), rhs.shifted(offset)),
-            Instr::Xor(lhs, rhs) => Instr::Xor(lhs.shifted(offset), rhs.shifted(offset)),
-
-            Instr::I32FromBool(src) => Instr::I32FromBool(src.shifted(offset)),
-            Instr::F32FromI32(src) => Instr::F32FromI32(src.shifted(offset)),
-            Instr::F32FromBool(src) => Instr::F32FromBool(src.shifted(offset)),
-
-            Instr::F32Neg(src) => Instr::F32Neg(src.shifted(offset)),
-            Instr::F32Abs(src) => Instr::F32Abs(src.shifted(offset)),
-            Instr::F32Sign(src) => Instr::F32Sign(src.shifted(offset)),
-            Instr::F32Floor(src) => Instr::F32Floor(src.shifted(offset)),
-            Instr::F32Add(lhs, rhs) => Instr::F32Add(lhs.shifted(offset), rhs.shifted(offset)),
-            Instr::F32Sub(lhs, rhs) => Instr::F32Sub(lhs.shifted(offset), rhs.shifted(offset)),
-            Instr::F32Mul(lhs, rhs) => Instr::F32Mul(lhs.shifted(offset), rhs.shifted(offset)),
-            Instr::F32Div(lhs, rhs) => Instr::F32Div(lhs.shifted(offset), rhs.shifted(offset)),
-            Instr::F32Rem(lhs, rhs) => Instr::F32Rem(lhs.shifted(offset), rhs.shifted(offset)),
-            Instr::F32Min(lhs, rhs) => Instr::F32Min(lhs.shifted(offset), rhs.shifted(offset)),
-            Instr::F32Max(lhs, rhs) => Instr::F32Max(lhs.shifted(offset), rhs.shifted(offset)),
-            Instr::F32Powf(lhs, rhs) => Instr::F32Powf(lhs.shifted(offset), rhs.shifted(offset)),
-            Instr::F32Powi(lhs, rhs) => Instr::F32Powi(lhs.shifted(offset), rhs.shifted(offset)),
-
-            Instr::F32Exp(src) => Instr::F32Exp(src.shifted(offset)),
-            Instr::F32Ln(src) => Instr::F32Ln(src.shifted(offset)),
-            Instr::F32Lg(src) => Instr::F32Lg(src.shifted(offset)),
-            Instr::F32Sin(src) => Instr::F32Sin(src.shifted(offset)),
-            Instr::F32Cos(src) => Instr::F32Cos(src.shifted(offset)),
-            Instr::F32Tan(src) => Instr::F32Tan(src.shifted(offset)),
-            Instr::F32Cot(src) => Instr::F32Cot(src.shifted(offset)),
-
-            Instr::F32Eq(lhs, rhs) => Instr::F32Eq(lhs.shifted(offset), rhs.shifted(offset)),
-            Instr::F32Ne(lhs, rhs) => Instr::F32Ne(lhs.shifted(offset), rhs.shifted(offset)),
-            Instr::F32Lt(lhs, rhs) => Instr::F32Lt(lhs.shifted(offset), rhs.shifted(offset)),
-            Instr::F32Le(lhs, rhs) => Instr::F32Le(lhs.shifted(offset), rhs.shifted(offset)),
-            Instr::F32Gt(lhs, rhs) => Instr::F32Gt(lhs.shifted(offset), rhs.shifted(offset)),
-            Instr::F32Ge(lhs, rhs) => Instr::F32Ge(lhs.shifted(offset), rhs.shifted(offset)),
-
-            Instr::I32Sel(cond, v_true, v_false) => Instr::I32Sel(
-                cond.shifted(offset),
-                v_true.shifted(offset),
-                v_false.shifted(offset),
-            ),
-            Instr::F32Sel(cond, v_true, v_false) => Instr::F32Sel(
-                cond.shifted(offset),
-                v_true.shifted(offset),
-                v_false.shifted(offset),
-            ),
-        }
     }
 }

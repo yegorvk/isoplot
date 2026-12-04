@@ -21,6 +21,7 @@ use crate::{
 
 //const DEFAULT_EQUATION: &str = "max(x^2 + y^2 - z^3 - 8.0, y - (x^2 + z^2))";
 const DEFAULT_EQUATION: &str = "y - sin(x^2 + z^2)";
+//const DEFAULT_EQUATION: &str = "y - sin(ln(abs(cos(x^2 - z^2)) + 1))";
 
 #[derive(Resource)]
 struct ActivePlot {

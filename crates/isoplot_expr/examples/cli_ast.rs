@@ -1,4 +1,5 @@
-use isoplot_expr::{Diagnostic, FieldType, Shape, dump_ast};
+use isoplot_expr::{Diagnostic, dump_ast};
+use isoplot_tape::Slot;
 use std::{env, process::ExitCode};
 
 fn main() -> ExitCode {
@@ -10,17 +11,7 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     }
 
-    let (parsed, diagnostics) = dump_ast::<[f32; 3]>(
-        &Shape {
-            params: &[
-                ("x", FieldType::F32),
-                ("y", FieldType::F32),
-                ("z", FieldType::F32),
-            ],
-        },
-        &source,
-    );
-
+    let (parsed, diagnostics) = dump_ast::<[Slot<f32>; 3]>(&["x", "y", "z"], &source);
     println!("{}", parsed.pretty_printer());
 
     for diagnostic in &diagnostics {

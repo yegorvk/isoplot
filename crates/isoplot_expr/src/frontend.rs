@@ -6,11 +6,8 @@ mod token;
 
 use std::{collections::HashSet, error::Error, fmt, hash::Hash, marker::PhantomData};
 
-use crate::{
-    diag::Diagnostic,
-    schema::{FieldType, FieldValue, Schema},
-};
-use isoplot_tape::{NewValueId, Tape, TapeBuilder, ValueType};
+use crate::diag::Diagnostic;
+use isoplot_tape::{AnyTape, NewValueId, ParamIndex, Schema, Slot, Tape, TapeBuilder, ValueType};
 
 use self::{
     ast::{Ast, BinOp, DenseMap, ExprId, Intrinsic, SparseMap, UnOp, Value, Visitor},
@@ -77,10 +74,10 @@ impl Parsed {
         PrettyPrintAst::new(&self.ast, &self.interner)
     }
 
-    pub(crate) fn validate<Params: Schema>(
+    pub(crate) fn validate<I: Schema>(
         &self,
-        params: &ParamBindings<Params>,
-    ) -> Result<Validated<'_>, ValidateError> {
+        params: &ParamBindings<I>,
+    ) -> Result<Validated<'_, I>, ValidateError> {
         let mut diagnostics = Vec::new();
 
         let resolver = VarResolver {
@@ -90,8 +87,8 @@ impl Parsed {
             diags: &mut diagnostics,
         };
 
-        let vars = SparseMap::build(&self.ast, resolver);
-        let ty = DenseMap::build(&self.ast, TypeChecker { vars: &vars });
+        let var = SparseMap::build(&self.ast, resolver);
+        let ty = DenseMap::build(&self.ast, TypeChecker { vars: &var });
 
         if !diagnostics.is_empty() {
             return Err(ValidateError { diagnostics });
@@ -99,53 +96,49 @@ impl Parsed {
 
         Ok(Validated {
             ast: &self.ast,
-            arg_types: params
-                .params
-                .iter()
-                .map(|&(_, ty)| field_type(ty))
-                .collect(),
-            vars,
+            var,
             ty,
+            _marker: PhantomData,
         })
     }
 }
 
-pub(crate) struct Validated<'a> {
+pub(crate) struct Validated<'a, I> {
     ast: &'a Ast,
-    arg_types: Vec<ValueType>,
-    vars: SparseMap<VarSlot>,
+    var: SparseMap<VarSlot>,
     ty: DenseMap<ValueType>,
+    _marker: PhantomData<fn(I)>,
 }
 
-impl Validated<'_> {
-    pub(crate) fn lower_to_ir(&self) -> Tape {
-        let mut builder = Tape::builder(self.arg_types.clone(), vec![ValueType::F32]);
+impl<I: Schema> Validated<'_, I> {
+    pub(crate) fn lower_to_tape(&self) -> Tape<I, Slot<f32>> {
+        let mut builder = AnyTape::builder(I::field_tys().collect());
 
         let generator = Generator {
-            vars: &self.vars,
+            vars: &self.var,
             ty: &self.ty,
-            builder: &mut builder,
+            b: &mut builder,
         };
 
         let root = self.ast.fold(generator);
         let root = root.promote(&mut builder);
 
-        if root.index() < self.arg_types.len() {
-            builder.copy_f32(root);
+        if root.index() < I::NUM_FIELDS {
+            builder.f32_copy(root);
         }
 
-        builder.build().unwrap()
+        Tape::new(builder.build().unwrap()).unwrap()
     }
 }
 
-struct VarResolver<'a, Params> {
+struct VarResolver<'a, I> {
     interner: &'a Interner,
-    params: &'a ParamBindings<'a, Params>,
+    params: &'a ParamBindings<'a, I>,
     ast: &'a Ast,
     diags: &'a mut Vec<Diagnostic>,
 }
 
-impl<Params: Schema> Visitor for VarResolver<'_, Params> {
+impl<I: Schema> Visitor for VarResolver<'_, I> {
     type In<'a> = Option<&'a VarSlot>;
     type Out = Option<VarSlot>;
 
@@ -163,17 +156,17 @@ impl<Params: Schema> Visitor for VarResolver<'_, Params> {
         None
     }
 
-    fn intrinsic<'a, I>(&mut self, id: ExprId, intrinsic: Intrinsic, args: I) -> Option<VarSlot>
+    fn intrinsic<'a, P>(&mut self, id: ExprId, kind: Intrinsic, params: P) -> Option<VarSlot>
     where
-        I: ExactSizeIterator<Item = Option<&'a VarSlot>>,
+        P: ExactSizeIterator<Item = Option<&'a VarSlot>>,
     {
-        if args.len() != intrinsic.num_args() {
+        if params.len() != kind.num_args() {
             self.diags.push(Diagnostic::new(
                 format!(
                     "`{}` expects {} argument(s), got {}",
-                    intrinsic.name(),
-                    intrinsic.num_args(),
-                    args.len(),
+                    kind.name(),
+                    kind.num_args(),
+                    params.len(),
                 ),
                 self.ast[id].span,
             ));
@@ -185,8 +178,8 @@ impl<Params: Schema> Visitor for VarResolver<'_, Params> {
     fn var(&mut self, id: ExprId, name: Symbol) -> Option<VarSlot> {
         let name = self.interner.resolve(name).unwrap();
 
-        if let Some((index, ty)) = self.params.get(name) {
-            return Some(VarSlot::Param(index, ty));
+        if let Some(index) = self.params.get(name) {
+            return Some(VarSlot::Param(index, I::field_ty(index.0 as usize)));
         }
 
         self.diags.push(Diagnostic::new(
@@ -228,9 +221,9 @@ impl Visitor for TypeChecker<'_> {
         }
     }
 
-    fn intrinsic<'a, I>(&mut self, _id: ExprId, _kind: Intrinsic, _args: I) -> ValueType
+    fn intrinsic<'a, P>(&mut self, _id: ExprId, _kind: Intrinsic, _params: P) -> ValueType
     where
-        I: ExactSizeIterator<Item = Self::In<'a>>,
+        P: ExactSizeIterator<Item = Self::In<'a>>,
     {
         ValueType::F32
     }
@@ -257,7 +250,7 @@ impl Visitor for TypeChecker<'_> {
 struct Generator<'a> {
     vars: &'a SparseMap<VarSlot>,
     ty: &'a DenseMap<ValueType>,
-    builder: &'a mut TapeBuilder,
+    b: &'a mut TapeBuilder,
 }
 
 #[derive(Copy, Clone)]
@@ -290,44 +283,38 @@ impl Visitor for Generator<'_> {
         match (op, self.ty[id]) {
             (UnOp::Plus, _) => operand,
             (UnOp::Minus, ValueType::I32) => {
-                let zero = self.builder.i32_const(0);
-                Operand::I32(self.builder.i32_sub(zero, operand.i32()))
+                let zero = self.b.i32_const(0);
+                Operand::I32(self.b.i32_sub(zero, operand.i32()))
             }
             (UnOp::Minus, ValueType::Bool) => unreachable!(),
             (UnOp::Minus, ValueType::F32) => {
-                let operand = operand.promote(self.builder);
-                Operand::F32(self.builder.f32_neg(operand))
+                let operand = operand.promote(self.b);
+                Operand::F32(self.b.f32_neg(operand))
             }
         }
     }
 
     fn bin_op(&mut self, id: ExprId, op: BinOp, lhs: Self::In<'_>, rhs: Self::In<'_>) -> Self::Out {
         match (op, self.ty[id]) {
-            (BinOp::Add, ValueType::I32) => {
-                Operand::I32(self.builder.i32_add(lhs.i32(), rhs.i32()))
-            }
-            (BinOp::Sub, ValueType::I32) => {
-                Operand::I32(self.builder.i32_sub(lhs.i32(), rhs.i32()))
-            }
-            (BinOp::Mul, ValueType::I32) => {
-                Operand::I32(self.builder.i32_mul(lhs.i32(), rhs.i32()))
-            }
+            (BinOp::Add, ValueType::I32) => Operand::I32(self.b.i32_add(lhs.i32(), rhs.i32())),
+            (BinOp::Sub, ValueType::I32) => Operand::I32(self.b.i32_sub(lhs.i32(), rhs.i32())),
+            (BinOp::Mul, ValueType::I32) => Operand::I32(self.b.i32_mul(lhs.i32(), rhs.i32())),
 
             (BinOp::Pow, ValueType::F32) => {
-                let base = lhs.promote(self.builder);
+                let base = lhs.promote(self.b);
                 Operand::F32(match rhs {
-                    Operand::I32(exp) => self.builder.f32_powi(base, exp),
-                    Operand::F32(exp) => self.builder.f32_powf(base, exp),
+                    Operand::I32(exp) => self.b.f32_powi(base, exp),
+                    Operand::F32(exp) => self.b.f32_powf(base, exp),
                 })
             }
 
             (BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div, ValueType::F32) => {
-                let (lhs, rhs) = (lhs.promote(self.builder), rhs.promote(self.builder));
+                let (lhs, rhs) = (lhs.promote(self.b), rhs.promote(self.b));
                 Operand::F32(match op {
-                    BinOp::Add => self.builder.f32_add(lhs, rhs),
-                    BinOp::Sub => self.builder.f32_sub(lhs, rhs),
-                    BinOp::Mul => self.builder.f32_mul(lhs, rhs),
-                    BinOp::Div => self.builder.f32_div(lhs, rhs),
+                    BinOp::Add => self.b.f32_add(lhs, rhs),
+                    BinOp::Sub => self.b.f32_sub(lhs, rhs),
+                    BinOp::Mul => self.b.f32_mul(lhs, rhs),
+                    BinOp::Div => self.b.f32_div(lhs, rhs),
                     BinOp::Pow => unreachable!(),
                 })
             }
@@ -336,28 +323,28 @@ impl Visitor for Generator<'_> {
         }
     }
 
-    fn intrinsic<'a, I>(&mut self, _id: ExprId, kind: Intrinsic, mut args: I) -> Self::Out
+    fn intrinsic<'a, P>(&mut self, _id: ExprId, kind: Intrinsic, mut params: P) -> Self::Out
     where
-        I: ExactSizeIterator<Item = Self::In<'a>>,
+        P: ExactSizeIterator<Item = Self::In<'a>>,
     {
-        let arg = args.next().unwrap().promote(self.builder);
+        let param = params.next().unwrap().promote(self.b);
 
         let value = match kind {
-            Intrinsic::Exp => self.builder.f32_exp(arg),
-            Intrinsic::Log => self.builder.f32_lg(arg),
-            Intrinsic::Ln => self.builder.f32_ln(arg),
-            Intrinsic::Sin => self.builder.f32_sin(arg),
-            Intrinsic::Cos => self.builder.f32_cos(arg),
-            Intrinsic::Tan => self.builder.f32_tan(arg),
-            Intrinsic::Cot => self.builder.f32_cot(arg),
-            Intrinsic::Abs => self.builder.f32_abs(arg),
+            Intrinsic::Exp => self.b.f32_exp(param),
+            Intrinsic::Log => self.b.f32_lg(param),
+            Intrinsic::Ln => self.b.f32_ln(param),
+            Intrinsic::Sin => self.b.f32_sin(param),
+            Intrinsic::Cos => self.b.f32_cos(param),
+            Intrinsic::Tan => self.b.f32_tan(param),
+            Intrinsic::Cot => self.b.f32_cot(param),
+            Intrinsic::Abs => self.b.f32_abs(param),
             Intrinsic::Min => {
-                let rhs = args.next().unwrap().promote(self.builder);
-                self.builder.f32_min(arg, rhs)
+                let rhs = params.next().unwrap().promote(self.b);
+                self.b.f32_min(param, rhs)
             }
             Intrinsic::Max => {
-                let rhs = args.next().unwrap().promote(self.builder);
-                self.builder.f32_max(arg, rhs)
+                let rhs = params.next().unwrap().promote(self.b);
+                self.b.f32_max(param, rhs)
             }
         };
 
@@ -367,20 +354,18 @@ impl Visitor for Generator<'_> {
     fn var(&mut self, id: ExprId, _name: Symbol) -> Self::Out {
         match *self.vars.get(id).unwrap() {
             VarSlot::Param(index, ty) => match ty {
-                FieldType::I32 => Operand::I32(self.builder.param(index.0 as usize)),
-                FieldType::F32 => Operand::F32(self.builder.param(index.0 as usize)),
+                ValueType::I32 => Operand::I32(self.b.i32_param(index)),
+                ValueType::Bool => unreachable!(),
+                ValueType::F32 => Operand::F32(self.b.f32_param(index)),
             },
-            VarSlot::Const(value) => match value.ty() {
-                FieldType::I32 => Operand::I32(self.builder.i32_const(value.unwrap_i32())),
-                FieldType::F32 => Operand::F32(self.builder.f32_const(value.unwrap_f32())),
-            },
+            VarSlot::Const(_) => unreachable!(),
         }
     }
 
     fn lit(&mut self, _id: ExprId, value: Value) -> Self::Out {
         match value {
-            Value::I32(value) => Operand::I32(self.builder.i32_const(value)),
-            Value::F32(value) => Operand::F32(self.builder.f32_const(value)),
+            Value::I32(value) => Operand::I32(self.b.i32_const(value)),
+            Value::F32(value) => Operand::F32(self.b.f32_const(value)),
         }
     }
 
@@ -389,20 +374,22 @@ impl Visitor for Generator<'_> {
     }
 }
 
-pub(crate) struct ParamBindings<'a, S> {
-    params: &'a [(&'a str, FieldType)],
-    _marker: PhantomData<fn() -> S>,
+pub(crate) struct ParamBindings<'a, I> {
+    params: &'a [&'a str],
+    _marker: PhantomData<fn(I)>,
 }
 
-impl<'a, S: Schema> ParamBindings<'a, S> {
-    pub(crate) fn new(params: &'a [(&'a str, FieldType)]) -> Self {
-        let param_ty = params.iter().map(|(_, ty)| *ty);
-        assert!(
-            param_ty.eq(S::fields().map(|field| field.ty)),
-            "parameters do not match the schema fields"
-        );
+impl<'a, I: Schema> ParamBindings<'a, I> {
+    pub(crate) fn new(params: &'a [&'a str]) -> Self {
+        if params.len() > 255 {
+            panic!("only up to 255 parameters are supported")
+        }
 
-        if let Some((name, _)) = find_duplicate(params) {
+        if params.len() != I::NUM_FIELDS {
+            panic!("incorrect number of parameters");
+        }
+
+        if let Some(name) = find_duplicate(params) {
             panic!("duplicate parameter `{name}`");
         }
 
@@ -412,38 +399,26 @@ impl<'a, S: Schema> ParamBindings<'a, S> {
         }
     }
 
-    fn get(&self, name: &str) -> Option<(ParamIndex, FieldType)> {
+    fn get(&self, name: &str) -> Option<ParamIndex> {
         self.params
             .iter()
             .enumerate()
-            .find_map(|(i, (field_name, ty))| {
-                (name == *field_name).then_some((ParamIndex(i as u32), *ty))
-            })
+            .find_map(|(i, s)| (name == *s).then_some(ParamIndex(i as u8)))
     }
 }
-
-const fn field_type(ty: FieldType) -> ValueType {
-    match ty {
-        FieldType::I32 => ValueType::I32,
-        FieldType::F32 => ValueType::F32,
-    }
-}
-
-#[derive(Copy, Clone, Eq, PartialEq, Debug)]
-struct ParamIndex(u32);
 
 #[derive(Copy, Clone, Debug)]
 enum VarSlot {
-    Param(ParamIndex, FieldType),
-    Const(FieldValue),
+    Param(ParamIndex, ValueType),
+    Const(!),
 }
 
 impl VarSlot {
     fn ty(self) -> ValueType {
-        field_type(match self {
+        match self {
             VarSlot::Param(_, ty) => ty,
-            VarSlot::Const(value) => value.ty(),
-        })
+            VarSlot::Const(_) => unreachable!(),
+        }
     }
 }
 
@@ -470,7 +445,7 @@ mod tests {
     fn diagnostics(source: &str) -> Vec<(String, usize, usize)> {
         let (parsed, mut diagnostics) = parse(source);
 
-        if let Err(error) = parsed.validate(&ParamBindings::<f32>::new(&[("x", FieldType::F32)])) {
+        if let Err(error) = parsed.validate(&ParamBindings::<Slot<f32>>::new(&["x"])) {
             diagnostics.extend(error.diagnostics);
         }
 

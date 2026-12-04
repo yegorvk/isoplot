@@ -9,7 +9,6 @@ rust-version.workspace = true
 [dependencies]
 derive-where.workspace = true
 fearless_simd.workspace = true
-fearless_simd_macros.workspace = true
 
 [dependencies.bytemuck]
 workspace = true

@@ -1,7 +1,10 @@
 mod schema;
 mod tape;
+mod transform;
 
+pub use schema::{Schema, Slot, ValueType};
 pub use tape::{
-    AnyValueId, Inlined, Instr, InstrRef, NewValueId, Tape, TapeBuilder, ValidateError, ValueId,
-    ValueRepr, ValueType,
+    AnyTape, AnyValueId, Instr, NewValueId, ParamIndex, Tape, TapeBuilder, ValidateError, ValueId,
+    ValueRepr,
 };
+pub use transform::{Dual, Interval};

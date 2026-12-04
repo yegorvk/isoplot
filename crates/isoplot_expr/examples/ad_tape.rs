@@ -1,17 +1,9 @@
-use isoplot_expr::{Artifact, FieldType, Shape};
+use isoplot_expr::compile;
+use isoplot_tape::{Slot, Tape};
 
 fn main() {
-    let artifact: Artifact<[f32; 3], f32> = Artifact::compile(
-        &Shape {
-            params: &[
-                ("x", FieldType::F32),
-                ("y", FieldType::F32),
-                ("z", FieldType::F32),
-            ],
-        },
-        "y - ln(x^2 - z^2)",
-    )
-    .unwrap();
+    let tape: Tape<[Slot<f32>; 3], Slot<f32>> =
+        compile(&["x", "y", "z"], "y - ln(x^2 - z^2)").unwrap();
 
-    println!("{:#?}", artifact.lower_autodiff());
+    println!("{:#?}", tape.lower_autodiff());
 }

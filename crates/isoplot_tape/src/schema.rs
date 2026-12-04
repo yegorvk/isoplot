@@ -1,69 +1,93 @@
 use std::marker::PhantomData;
 
-pub enum FieldType {
-    SInt,
+mod seal {
+    pub trait Sealed {}
+}
+pub(crate) use seal::Sealed;
+
+#[derive(Copy, Clone, Eq, PartialEq, Debug)]
+pub enum ValueType {
+    I32,
     Bool,
-    Real,
+    F32,
 }
 
-pub trait Schema {
+pub unsafe trait Schema: Sealed {
+    /// Returns the number of fields defiened for this schema.
     const NUM_FIELDS: usize;
-    fn field(index: usize) -> FieldType;
+
+    /// Returns the type of the field with the specified index.
+    fn field_ty(index: usize) -> ValueType;
+
+    fn field_tys() -> impl ExactSizeIterator<Item = ValueType> {
+        (0..Self::NUM_FIELDS).map(|i| Self::field_ty(i))
+    }
 }
 
 pub struct Slot<T> {
-    _marker: (!, PhantomData<T>),
+    _marker: (!, PhantomData<fn() -> T>),
 }
 
-impl Schema for Slot<i32> {
-    const NUM_FIELDS: usize = 0;
+impl Sealed for Slot<i32> {}
 
-    fn field(index: usize) -> FieldType {
-        assert!(index == 0, "invalid index");
-        FieldType::SInt
+unsafe impl Schema for Slot<i32> {
+    const NUM_FIELDS: usize = 1;
+
+    fn field_ty(index: usize) -> ValueType {
+        assert!(index == 0, "invalid field index");
+        ValueType::I32
     }
 }
 
-impl Schema for Slot<bool> {
-    const NUM_FIELDS: usize = 0;
+impl Sealed for Slot<bool> {}
 
-    fn field(index: usize) -> FieldType {
-        assert!(index == 0, "invalid index");
-        FieldType::Bool
+unsafe impl Schema for Slot<bool> {
+    const NUM_FIELDS: usize = 1;
+
+    fn field_ty(index: usize) -> ValueType {
+        assert!(index == 0, "invalid field index");
+        ValueType::Bool
     }
 }
 
-impl Schema for Slot<f32> {
-    const NUM_FIELDS: usize = 0;
+impl Sealed for Slot<f32> {}
 
-    fn field(index: usize) -> FieldType {
-        assert!(index == 0, "invalid index");
-        FieldType::Real
+unsafe impl Schema for Slot<f32> {
+    const NUM_FIELDS: usize = 1;
+
+    fn field_ty(index: usize) -> ValueType {
+        assert!(index == 0, "invalid field index");
+        ValueType::F32
     }
 }
 
-impl<const N: usize, S: Schema> Schema for [S; N] {
-    const NUM_FIELDS: usize = N * S::NUM_FIELDS;
+impl<const N: usize, S: Schema> Sealed for [S; N] {}
 
-    fn field(index: usize) -> FieldType {
-        S::field(index % S::NUM_FIELDS)
+unsafe impl<const N: usize, S: Schema> Schema for [S; N] {
+    const NUM_FIELDS: usize = S::NUM_FIELDS.strict_mul(N);
+
+    fn field_ty(index: usize) -> ValueType {
+        assert!(index < Self::NUM_FIELDS, "invalid field index");
+        S::field_ty(index % S::NUM_FIELDS)
     }
 }
 
-pub(crate) trait Inflate {
-    type With<SInt, Bool, Real>;
+pub trait MetaSchema: Schema {
+    type With<I32, Bool, F32>;
 }
 
-pub(crate) trait InflateWith<SInt, Bool, Real>:
-    Inflate<With<SInt, Bool, Real>: Schema>
-{
+impl MetaSchema for Slot<i32> {
+    type With<I32, Bool, F32> = I32;
 }
 
-impl<SInt, Bool, Real, S> InflateWith<SInt, Bool, Real> for S where
-    S: Inflate<With<SInt, Bool, Real>: Schema>
-{
+impl MetaSchema for Slot<bool> {
+    type With<I32, Bool, F32> = Bool;
 }
 
-pub unsafe trait SchemaLayout<const TILE_LEN: usize, S: Schema> {
-    fn field_offset(index: usize) -> usize;
+impl MetaSchema for Slot<f32> {
+    type With<I32, Bool, F32> = F32;
+}
+
+impl<const N: usize, S: MetaSchema> MetaSchema for [S; N] {
+    type With<I32, Bool, F32> = [S::With<I32, Bool, F32>; N];
 }

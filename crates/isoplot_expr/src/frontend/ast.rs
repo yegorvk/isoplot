@@ -397,9 +397,9 @@ pub(super) trait Visitor {
     /// Transforms a binary operator expression (e.g., `A + B`).
     fn bin_op(&mut self, id: ExprId, op: BinOp, lhs: Self::In<'_>, rhs: Self::In<'_>) -> Self::Out;
 
-    fn intrinsic<'a, I>(&mut self, id: ExprId, kind: Intrinsic, args: I) -> Self::Out
+    fn intrinsic<'a, P>(&mut self, id: ExprId, kind: Intrinsic, params: P) -> Self::Out
     where
-        I: ExactSizeIterator<Item = Self::In<'a>>;
+        P: ExactSizeIterator<Item = Self::In<'a>>;
 
     /// Transforms a variable expression (e.g., `x`).
     fn var(&mut self, id: ExprId, name: Symbol) -> Self::Out;
