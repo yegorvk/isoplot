@@ -15,7 +15,7 @@ use bevy::{
 
 use crate::{
     controls::{CameraControls, CameraControlsPlugin},
-    equation::{Equation, render_diagnostics},
+    equation::{CraneliftBackend, Equation, FallbackBackend, render_diagnostics},
     plot::{Plot, PlotPlugin},
 };
 
@@ -62,7 +62,7 @@ fn setup(mut commands: Commands, mut materials: ResMut<Assets<StandardMaterial>>
         ..default()
     });
 
-    let plot = create_plot(Equation::new(DEFAULT_EQUATION).unwrap());
+    let plot = create_plot(Equation::compile(DEFAULT_EQUATION).unwrap());
     let entity = spawn_plot(&mut commands, plot, simple_material.clone());
 
     commands.insert_resource(ActivePlot {
@@ -160,7 +160,7 @@ fn submit_equation(
     let (mut overlay_text, mut overlay_visibility) = overlay.into_inner();
     let source = field.value().to_string();
 
-    let equation = match Equation::new(&source) {
+    let equation = match Equation::compile(&source) {
         Ok(equation) => equation,
         Err(error) => {
             color.0 = Color::srgb(1.0, 0.3, 0.3);
@@ -181,7 +181,7 @@ fn submit_equation(
 }
 
 fn create_plot(equation: Equation) -> Plot {
-    Plot::new(equation, 4, 6)
+    Plot::new(equation.into_source::<FallbackBackend>(), 4, 6)
 }
 
 fn toggle_focus(
