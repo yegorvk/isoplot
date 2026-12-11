@@ -458,11 +458,11 @@ extern "C" fn cot(x: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use isoplot_tape::{AnyTape, Slot, ValueType};
+    use isoplot_tape::{DynTape, Slot, ValueType};
 
     #[test]
     fn f32_ops() {
-        let mut b = AnyTape::builder(vec![ValueType::F32, ValueType::F32]);
+        let mut b = DynTape::builder(vec![ValueType::F32, ValueType::F32]);
         let x = b.f32_param(0);
         let y = b.f32_param(1);
         let sum = b.f32_add(x, y);
@@ -488,7 +488,7 @@ mod tests {
 
     #[test]
     fn f32_fn_calls() {
-        let mut b = AnyTape::builder(vec![ValueType::F32, ValueType::F32]);
+        let mut b = DynTape::builder(vec![ValueType::F32, ValueType::F32]);
         let x = b.f32_param(0);
         let y = b.f32_param(1);
         let sin = b.f32_sin(x);
@@ -525,7 +525,7 @@ mod tests {
 
     #[test]
     fn i32_ops() {
-        let mut b = AnyTape::builder(vec![ValueType::F32]);
+        let mut b = DynTape::builder(vec![ValueType::F32]);
         let x = b.f32_param(0);
         let three = b.i32_const(3);
         let two = b.i32_const(2);
@@ -547,7 +547,7 @@ mod tests {
 
     #[test]
     fn f32_div() {
-        let mut b = AnyTape::builder(vec![ValueType::F32, ValueType::F32]);
+        let mut b = DynTape::builder(vec![ValueType::F32, ValueType::F32]);
         let x = b.f32_param(0);
         let y = b.f32_param(1);
         b.f32_div(x, y);
@@ -564,7 +564,7 @@ mod tests {
 
     #[test]
     fn f32_sign() {
-        let mut b = AnyTape::builder(vec![ValueType::F32]);
+        let mut b = DynTape::builder(vec![ValueType::F32]);
         let x = b.f32_param(0);
         b.f32_sign(x);
 
@@ -582,7 +582,7 @@ mod tests {
     #[test]
     fn f32_select() {
         // f = if 0 < x && x < y { x } else { y }
-        let mut b = AnyTape::builder(vec![ValueType::F32, ValueType::F32]);
+        let mut b = DynTape::builder(vec![ValueType::F32, ValueType::F32]);
         let x = b.f32_param(0);
         let y = b.f32_param(1);
         let zero = b.f32_const(0.0);
@@ -603,7 +603,7 @@ mod tests {
 
     #[test]
     fn bool_i32_ops() {
-        let mut b = AnyTape::builder(vec![ValueType::F32]);
+        let mut b = DynTape::builder(vec![ValueType::F32]);
         let x = b.f32_param(0);
         let two = b.i32_const(2);
         let three = b.i32_const(3);
@@ -630,7 +630,7 @@ mod tests {
 
     #[test]
     fn multi_results() {
-        let mut b = AnyTape::builder(vec![ValueType::F32, ValueType::F32]);
+        let mut b = DynTape::builder(vec![ValueType::F32, ValueType::F32]);
         let x = b.f32_param(0);
         let y = b.f32_param(1);
         b.f32_add(x, y);

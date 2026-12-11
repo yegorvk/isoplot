@@ -1,24 +1,24 @@
 mod builder;
 mod instr;
 
-use crate::{ValueType, schema::Schema};
+use derive_where::derive_where;
 use std::marker::PhantomData;
 
-pub use builder::TapeBuilder;
-use derive_where::derive_where;
-pub use instr::{AnyValueId, Instr, NewValueId, ParamIndex, ValueId, ValueRepr};
+use crate::{ValueType, schema::Schema};
+pub use builder::{DynNewValueId, NewValueId, TapeBuilder};
+pub use instr::{DynValueId, Instr, ParamIndex, ValueId, ValueRepr};
 
 #[derive(Debug)]
 pub struct ValidateError(());
 
 #[derive_where(Debug)]
 pub struct Tape<I, R> {
-    inner: AnyTape,
+    inner: DynTape,
     _marker: PhantomData<fn(I) -> R>,
 }
 
 impl<I: Schema, R: Schema> Tape<I, R> {
-    pub fn new(tape: AnyTape) -> Result<Self, ValidateError> {
+    pub fn new(tape: DynTape) -> Result<Self, ValidateError> {
         if !tape.params.iter().copied().eq(I::field_tys()) {
             return Err(ValidateError(()));
         }
@@ -41,7 +41,7 @@ impl<I: Schema, R: Schema> Tape<I, R> {
         })
     }
 
-    pub fn as_raw(&self) -> &AnyTape {
+    pub fn as_raw(&self) -> &DynTape {
         &self.inner
     }
 
@@ -51,12 +51,12 @@ impl<I: Schema, R: Schema> Tape<I, R> {
 }
 
 #[derive(Debug)]
-pub struct AnyTape {
+pub struct DynTape {
     params: Vec<ValueType>,
     instrs: Vec<Instr>,
 }
 
-impl AnyTape {
+impl DynTape {
     pub fn new(params: Vec<ValueType>, instrs: Vec<Instr>) -> Result<Self, ValidateError> {
         if !Self::validate(&params, &instrs) {
             return Err(ValidateError(()));

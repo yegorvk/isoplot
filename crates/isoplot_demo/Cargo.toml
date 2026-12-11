@@ -13,6 +13,10 @@ isoplot-tape.workspace = true
 bytemuck.workspace = true
 dashmap.workspace = true
 
+[dependencies.isoplot-eval]
+workspace = true
+features = ["cranelift"]
+
 [dependencies.isoplot-expr]
 workspace = true
 features = ["cranelift"]

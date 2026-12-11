@@ -5,7 +5,7 @@ use std::{
 
 use crate::{
     Instr, NewValueId, Schema, Slot, Tape, TapeBuilder, ValueId, ValueRepr, ValueType,
-    schema::MetaSchema, tape::AnyTape,
+    schema::MetaSchema, tape::DynTape,
 };
 
 /// A closed and bounded interval
@@ -142,25 +142,25 @@ impl From<NewIntervalId<f32>> for ValueSlot {
 }
 
 struct Translator<'a> {
-    source: &'a AnyTape,
+    source: &'a DynTape,
     b: TapeBuilder,
     slots: Vec<ValueSlot>,
     poison: Vec<NewValueId<bool>>,
 }
 
 impl<'a> Translator<'a> {
-    fn new(source: &'a AnyTape) -> Self {
+    fn new(source: &'a DynTape) -> Self {
         assert!(source.params().iter().all(|ty| *ty == ValueType::F32));
 
         Self {
             source,
-            b: AnyTape::builder(vec![ValueType::F32; 2 * source.params().len()]),
+            b: DynTape::builder(vec![ValueType::F32; 2 * source.params().len()]),
             slots: vec![],
             poison: vec![],
         }
     }
 
-    fn translate(mut self, num_results: usize) -> AnyTape {
+    fn translate(mut self, num_results: usize) -> DynTape {
         for instr in self.source.instrs() {
             let (slot, poison) = self.translate_instr(*instr);
             self.slots.push(slot.into());

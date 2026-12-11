@@ -3,7 +3,7 @@ use std::{f32::consts::PI, mem};
 use crate::diag::{BytePos, Diagnostic, Span};
 
 use super::{
-    ast::{Ast, AstBuilder, BinOp, Intrinsic, NewAstId, UnOp, Value},
+    ast::{Ast, AstBuilder, BinOp, Intrinsic, LitKind, NewAstNode, UnOp},
     symbol::Interner,
     token::{Token, TokenKind},
 };
@@ -47,7 +47,7 @@ impl<'src, 'a, 'b, I> Parser<'src, 'a, 'b, I>
 where
     I: Iterator<Item = Token<'src>>,
 {
-    fn parse_expr(&mut self, min_bp: u8) -> NewAstId<'b> {
+    fn parse_expr(&mut self, min_bp: u8) -> NewAstNode<'b> {
         let mut lhs = self.parse_prefix();
 
         while let Some(op) = infix_op(self.next.kind) {
@@ -64,19 +64,19 @@ where
         lhs
     }
 
-    fn parse_prefix(&mut self) -> NewAstId<'b> {
+    fn parse_prefix(&mut self) -> NewAstNode<'b> {
         let token = self.advance();
 
         match token.kind {
             TokenKind::Int(lit) => match lit.parse_i32() {
-                Ok(value) => self.builder.lit(token.span, Value::I32(value)),
+                Ok(value) => self.builder.lit(token.span, LitKind::I32(value)),
                 Err(_) => self.error(token.span, "integer literal is out of range", None),
             },
             TokenKind::Float(lit) => match lit.parse_f32() {
-                Ok(value) => self.builder.lit(token.span, Value::F32(value)),
+                Ok(value) => self.builder.lit(token.span, LitKind::F32(value)),
                 Err(_) => self.error(token.span, "float literal is out of range", None),
             },
-            TokenKind::Pi => self.builder.lit(token.span, Value::F32(PI)),
+            TokenKind::Pi => self.builder.lit(token.span, LitKind::F32(PI)),
             TokenKind::Ident(name) => {
                 let name = self.interner.get_or_insert(name);
                 self.builder.var(token.span, name)
@@ -99,7 +99,7 @@ where
         }
     }
 
-    fn parse_call(&mut self, span: Span, intrinsic: Intrinsic) -> NewAstId<'b> {
+    fn parse_call(&mut self, span: Span, intrinsic: Intrinsic) -> NewAstNode<'b> {
         if self.next.kind != TokenKind::LParen {
             let message = format!("expected `(`, but found {}", self.next.kind);
             return self.error(self.next.span, &message, None);
@@ -117,7 +117,12 @@ where
         self.expect(TokenKind::RParen, "expected `)`", call)
     }
 
-    fn expect(&mut self, kind: TokenKind<'src>, message: &str, expr: NewAstId<'b>) -> NewAstId<'b> {
+    fn expect(
+        &mut self,
+        kind: TokenKind<'src>,
+        message: &str,
+        expr: NewAstNode<'b>,
+    ) -> NewAstNode<'b> {
         if self.next.kind == kind {
             self.advance();
             expr
@@ -127,7 +132,12 @@ where
         }
     }
 
-    fn error(&mut self, span: Span, message: &str, inner: Option<NewAstId<'b>>) -> NewAstId<'b> {
+    fn error(
+        &mut self,
+        span: Span,
+        message: &str,
+        inner: Option<NewAstNode<'b>>,
+    ) -> NewAstNode<'b> {
         self.diags.push(Diagnostic::new(message, span));
         self.builder.error(span, inner)
     }
@@ -256,21 +266,21 @@ mod tests {
             self.interner.resolve(name).unwrap().to_owned()
         }
 
-        fn lit(&mut self, _id: ExprId, value: Value) -> String {
+        fn lit(&mut self, _id: ExprId, value: LitKind) -> String {
             match value {
-                Value::F32(x) => format!("{x}"),
-                Value::I32(x) => format!("{x}"),
+                LitKind::F32(x) => format!("{x}"),
+                LitKind::I32(x) => format!("{x}"),
             }
         }
 
-        fn map_error(&mut self, _id: ExprId, _inner: Option<String>) -> String {
+        fn err(&mut self, _id: ExprId, _inner: Option<String>) -> String {
             panic!("AST contains an error node")
         }
     }
 
     fn sexpr(src: &str) -> String {
-        let mut folder = SExpr::default();
-        let ast = parse(tokenize(src), &mut folder.interner, &mut Vec::new());
+        let folder = SExpr::default();
+        let ast = parse(tokenize(src), &mut Interner::default(), &mut Vec::new());
         ast.fold(folder)
     }
 

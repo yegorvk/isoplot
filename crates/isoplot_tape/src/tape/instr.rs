@@ -57,7 +57,7 @@ pub struct ValueId<T> {
 }
 
 impl<T: ValueRepr> ValueId<T> {
-    fn from_raw_id(id: RawValueId) -> Self {
+    pub(super) fn from_raw_id(id: RawValueId) -> Self {
         Self {
             id: id.into(),
             _marker: PhantomData,
@@ -69,8 +69,8 @@ impl<T: ValueRepr> ValueId<T> {
         self.id.as_usize()
     }
 
-    pub fn as_erased(self) -> AnyValueId {
-        AnyValueId {
+    pub fn as_erased(self) -> DynValueId {
+        DynValueId {
             id: self.id,
             ty: T::TYPE,
         }
@@ -83,21 +83,9 @@ impl<T> From<ValueId<T>> for RawValueId {
     }
 }
 
-impl fmt::Debug for ValueId<i32> {
+impl<T: ValueRepr> fmt::Debug for ValueId<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "ValueId<i32>({})", self.id.0)
-    }
-}
-
-impl fmt::Debug for ValueId<bool> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "ValueId<bool>({})", self.id.0)
-    }
-}
-
-impl fmt::Debug for ValueId<f32> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "ValueId<f32>({})", self.id.0)
+        write!(f, "ValueId<{}>(index = {})", T::DEBUG_NAME, self.index())
     }
 }
 
@@ -151,12 +139,12 @@ impl<T: ValueRepr> Debug for ConstSlot<T> {
 
 /// A value id whose type is only known at runtime
 #[derive(Copy, Clone, Eq, PartialEq, Debug)]
-pub struct AnyValueId {
+pub struct DynValueId {
     pub(super) id: RawValueId,
     pub ty: ValueType,
 }
 
-impl AnyValueId {
+impl DynValueId {
     pub fn index(self) -> usize {
         self.id.as_usize()
     }
@@ -166,7 +154,7 @@ impl AnyValueId {
     }
 }
 
-impl<T: ValueRepr> From<ValueId<T>> for AnyValueId {
+impl<T: ValueRepr> From<ValueId<T>> for DynValueId {
     fn from(value: ValueId<T>) -> Self {
         Self {
             id: value.id,
@@ -175,38 +163,9 @@ impl<T: ValueRepr> From<ValueId<T>> for AnyValueId {
     }
 }
 
-impl From<AnyValueId> for RawValueId {
-    fn from(value: AnyValueId) -> Self {
+impl From<DynValueId> for RawValueId {
+    fn from(value: DynValueId) -> Self {
         value.id
-    }
-}
-
-/// A value id in a tape under construction
-#[derive(Copy, Clone, Eq, PartialEq, Debug)]
-pub struct NewValueId<T> {
-    pub(super) id: RawValueId,
-    _marker: PhantomData<fn() -> T>,
-}
-
-impl<T: ValueRepr> NewValueId<T> {
-    pub(super) fn from_raw_id(id: impl Into<RawValueId>) -> Self {
-        Self {
-            id: id.into(),
-            _marker: PhantomData,
-        }
-    }
-
-    pub(super) fn from_index(index: usize) -> Self {
-        Self::from_raw_id(RawValueId::new(index))
-    }
-
-    pub(super) fn commit(self) -> ValueId<T> {
-        ValueId::from_raw_id(self.id)
-    }
-
-    /// Returns the instruction index in the tape.
-    pub fn index(self) -> usize {
-        self.id.as_usize()
     }
 }
 
@@ -368,8 +327,8 @@ impl Instr {
         }
     }
 
-    pub fn sources(self) -> impl Iterator<Item = AnyValueId> {
-        let ids: [Option<AnyValueId>; 3] = match self {
+    pub fn sources(self) -> impl Iterator<Item = DynValueId> {
+        let ids: [Option<DynValueId>; 3] = match self {
             Instr::I32Const(_)
             | Instr::BoolConst(_)
             | Instr::F32Const(_)

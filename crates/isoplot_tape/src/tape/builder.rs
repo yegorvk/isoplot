@@ -1,13 +1,79 @@
+use std::fmt;
+
 use crate::{
-    ValidateError,
+    DynValueId, ValidateError, ValueId,
     schema::ValueType,
     tape::{
-        AnyTape,
-        instr::{ConstSlot, ParamIndex},
+        DynTape,
+        instr::{ConstSlot, ParamIndex, RawValueId},
     },
 };
 
-use super::instr::{Instr, NewValueId, ValueRepr};
+use super::instr::{Instr, ValueRepr};
+
+#[derive(Copy, Clone, Eq, PartialEq)]
+pub struct NewValueId<T> {
+    id: ValueId<T>,
+}
+
+impl<T: ValueRepr> NewValueId<T> {
+    fn from_raw_id(id: impl Into<RawValueId>) -> Self {
+        Self {
+            id: ValueId::from_raw_id(id.into()),
+        }
+    }
+
+    fn from_index(index: usize) -> Self {
+        Self::from_raw_id(RawValueId::new(index))
+    }
+
+    pub(super) fn commit(self) -> ValueId<T> {
+        self.id
+    }
+
+    /// Returns the instruction index in the tape.
+    pub fn index(self) -> usize {
+        self.id.index()
+    }
+}
+
+impl<T: ValueRepr> fmt::Debug for NewValueId<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "NewValueId<{}>(index = {})",
+            T::DEBUG_NAME,
+            self.id.index()
+        )
+    }
+}
+
+#[derive(Copy, Clone)]
+pub struct DynNewValueId {
+    id: DynValueId,
+}
+
+impl DynNewValueId {
+    pub fn ty(self) -> ValueType {
+        self.id.ty
+    }
+
+    pub fn as_typed<T: ValueRepr>(self) -> Option<NewValueId<T>> {
+        self.id.as_typed().map(|id| NewValueId { id })
+    }
+
+    pub fn unwrap_typed<T: ValueRepr>(self) -> NewValueId<T> {
+        self.as_typed().unwrap()
+    }
+}
+
+impl<T: ValueRepr> From<NewValueId<T>> for DynNewValueId {
+    fn from(value: NewValueId<T>) -> Self {
+        Self {
+            id: value.id.as_erased(),
+        }
+    }
+}
 
 #[derive(Debug)]
 pub struct TapeBuilder {
@@ -31,22 +97,22 @@ impl TapeBuilder {
         NewValueId::from_index(index)
     }
 
-    pub fn build(self) -> Result<AnyTape, ValidateError> {
-        AnyTape::new(self.params, self.instrs)
+    pub fn build(self) -> Result<DynTape, ValidateError> {
+        DynTape::new(self.params, self.instrs)
     }
 }
 
 impl TapeBuilder {
-    pub fn i32_const(&mut self, slot: impl Into<ConstSlot<i32>>) -> NewValueId<i32> {
-        self.emit(Instr::I32Const(slot.into()))
+    pub fn i32_const(&mut self, value: impl Into<ConstSlot<i32>>) -> NewValueId<i32> {
+        self.emit(Instr::I32Const(value.into()))
     }
 
-    pub fn bool_const(&mut self, slot: impl Into<ConstSlot<bool>>) -> NewValueId<bool> {
-        self.emit(Instr::BoolConst(slot.into()))
+    pub fn bool_const(&mut self, value: impl Into<ConstSlot<bool>>) -> NewValueId<bool> {
+        self.emit(Instr::BoolConst(value.into()))
     }
 
-    pub fn f32_const(&mut self, slot: impl Into<ConstSlot<f32>>) -> NewValueId<f32> {
-        self.emit(Instr::F32Const(slot.into()))
+    pub fn f32_const(&mut self, value: impl Into<ConstSlot<f32>>) -> NewValueId<f32> {
+        self.emit(Instr::F32Const(value.into()))
     }
 
     pub fn i32_param(&mut self, index: impl Into<ParamIndex>) -> NewValueId<i32> {

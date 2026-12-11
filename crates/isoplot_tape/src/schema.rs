@@ -1,4 +1,4 @@
-use std::marker::PhantomData;
+use std::{fmt, marker::PhantomData};
 
 mod seal {
     pub trait Sealed {}
@@ -10,6 +10,16 @@ pub enum ValueType {
     I32,
     Bool,
     F32,
+}
+
+impl fmt::Display for ValueType {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ValueType::I32 => f.write_str("i32"),
+            ValueType::Bool => f.write_str("bool"),
+            ValueType::F32 => f.write_str("f32"),
+        }
+    }
 }
 
 pub unsafe trait Schema: Sealed {

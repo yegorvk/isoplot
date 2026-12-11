@@ -3428,6 +3428,7 @@ dependencies = [
  "bevy",
  "bytemuck",
  "dashmap",
+ "isoplot-eval",
  "isoplot-expr",
  "isoplot-math",
  "isoplot-mesh",

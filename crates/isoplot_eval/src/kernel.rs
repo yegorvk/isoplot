@@ -1,8 +1,8 @@
-use crate::schema::Schema;
+use crate::layout::Layout;
 use std::{iter, mem::MaybeUninit};
 
-pub trait Kernel<Params: Schema, Ret: Schema> {
-    type Evaluator<'a>: Evaluate<Params, Ret>
+pub trait Kernel<I: Layout, R: Layout> {
+    type Evaluator<'a>: Evaluate<I, R>
     where
         Self: 'a;
 
@@ -10,9 +10,9 @@ pub trait Kernel<Params: Schema, Ret: Schema> {
     fn evaluator(&self) -> Self::Evaluator<'_>;
 }
 
-impl<Params: Schema, Ret: Schema, K: Kernel<Params, Ret>> Kernel<Params, Ret> for &K {
+impl<I: Layout, R: Layout, K: Kernel<I, R>> Kernel<I, R> for &K {
     type Evaluator<'a>
-        = <K as Kernel<Params, Ret>>::Evaluator<'a>
+        = <K as Kernel<I, R>>::Evaluator<'a>
     where
         Self: 'a;
 
@@ -21,12 +21,12 @@ impl<Params: Schema, Ret: Schema, K: Kernel<Params, Ret>> Kernel<Params, Ret> fo
     }
 }
 
-pub unsafe trait Evaluate<Params: Schema, Ret: Schema> {
+pub unsafe trait Evaluate<I: Layout, R: Layout> {
     /// Evaluates the kernel with the given input.
-    fn evaluate(&self, params: Params) -> Ret;
+    fn evaluate(&self, params: I) -> R;
 
     #[inline]
-    fn evaluate_batch(&self, params: &[Params], out: &mut [MaybeUninit<Ret>]) {
+    fn evaluate_batch(&self, params: &[I], out: &mut [MaybeUninit<R>]) {
         assert_eq!(
             params.len(),
             out.len(),
@@ -39,9 +39,9 @@ pub unsafe trait Evaluate<Params: Schema, Ret: Schema> {
     }
 }
 
-unsafe impl<Params: Schema, Ret: Schema, E: Evaluate<Params, Ret>> Evaluate<Params, Ret> for &E {
+unsafe impl<I: Layout, R: Layout, E: Evaluate<I, R>> Evaluate<I, R> for &E {
     #[inline]
-    fn evaluate(&self, params: Params) -> Ret {
+    fn evaluate(&self, params: I) -> R {
         <E>::evaluate(self, params)
     }
 }

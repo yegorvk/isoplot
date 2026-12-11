@@ -2,7 +2,7 @@ use std::{array, fmt::Debug};
 
 use crate::{
     Instr, NewValueId, Schema, Slot, Tape, TapeBuilder, ValueId, ValueType, schema::MetaSchema,
-    tape::AnyTape,
+    tape::DynTape,
 };
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -112,21 +112,21 @@ impl<const N: usize> From<NewDualId<N>> for ValueSlot<N> {
 }
 
 struct Translator<'a, const N: usize> {
-    source: &'a AnyTape,
+    source: &'a DynTape,
     b: TapeBuilder,
     slots: Vec<ValueSlot<N>>,
 }
 
 impl<'a, const N: usize> Translator<'a, N> {
-    fn new(source: &'a AnyTape) -> Self {
+    fn new(source: &'a DynTape) -> Self {
         Self {
             source,
-            b: AnyTape::builder(source.params().to_owned()),
+            b: DynTape::builder(source.params().to_owned()),
             slots: vec![],
         }
     }
 
-    fn translate(mut self) -> AnyTape {
+    fn translate(mut self) -> DynTape {
         for instr in self.source.instrs() {
             let slot = self.translate_instr(*instr);
             self.slots.push(slot);

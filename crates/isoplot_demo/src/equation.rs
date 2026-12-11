@@ -1,9 +1,10 @@
 use std::array;
 
-use isoplot_expr::{CompileError, Cranelift, Diagnostic, Evaluate, compile};
+use isoplot_eval::{Cranelift, Evaluate};
+use isoplot_expr::{CompileError, Diagnostic, compile_to_tape};
 use isoplot_math::Vec3;
 use isoplot_mesh::{NormalField, ScalarField};
-use isoplot_tape::{Dual, Interval};
+use isoplot_tape::{Dual, Interval, Tape, ValueType};
 
 const MIN_NORMAL_ALIGNMENT: f32 = 0.98;
 
@@ -16,9 +17,18 @@ pub struct Equation {
 
 impl Equation {
     pub fn new(equation: &str) -> Result<Self, CompileError> {
-        let tape = compile(&["x", "y", "z"], equation)?;
+        let tape = Tape::new(compile_to_tape(
+            equation,
+            &[
+                ("x", ValueType::F32),
+                ("y", ValueType::F32),
+                ("z", ValueType::F32),
+            ],
+        )?)
+        .unwrap();
+
         let grad = tape.lower_autodiff();
-        //panic!("{:#?}", tape.lower_autodiff());
+
         Ok(Self {
             grad_bounds: Cranelift::new(&grad.lower_interval()),
             grad: Cranelift::new(&grad),
