@@ -200,7 +200,6 @@ impl<T: Payload> InlineOctree<T> {
         Self { nodes }
     }
 
-    #[allow(dead_code)]
     #[simd]
     fn build_s<S: Simd, I>(simd: S, source: &mut I) -> Self
     where
@@ -425,7 +424,7 @@ where
 #[derive(Debug)]
 pub(crate) struct Octree<T> {
     octree: InlineOctree<u31>,
-    leaves: Vec<T>,
+    pub leaves: Vec<T>,
 }
 
 impl<T: Copy> Octree<T> {

@@ -15,28 +15,8 @@ pub struct Interval<S> {
     pub max: S,
 }
 
-impl Interval<f32> {
-    pub const fn new(min: f32, max: f32) -> Self {
-        assert!(min <= max);
-        Self { min, max }
-    }
-
-    pub const fn is_finite(self) -> bool {
-        self.min.is_finite() && self.max.is_finite()
-    }
-
-    pub const fn contains_zero(self) -> bool {
-        self.min <= 0.0 && self.max >= 0.0
-    }
-
-    pub const fn center(self) -> f32 {
-        (self.min + self.max) * 0.5
-    }
-}
-
-impl<const N: usize> Interval<[f32; N]> {
-    pub fn new(min: [f32; N], max: [f32; N]) -> Self {
-        assert!(iter::zip(min, max).all(|(min, max)| min <= max));
+impl<S> Interval<S> {
+    pub const fn new(min: S, max: S) -> Self {
         Self { min, max }
     }
 }
@@ -178,6 +158,7 @@ impl<'a> Translator<'a> {
                     unreachable!("only `f32` results are supported");
                 };
                 self.b.f32_sel(is_poison, c_nan, value.min);
+                //self.b.f32_copy(value.min);
                 self.b.f32_copy(value.max);
             });
 

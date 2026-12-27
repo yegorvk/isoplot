@@ -3428,6 +3428,8 @@ dependencies = [
  "bevy",
  "bytemuck",
  "dashmap",
+ "fearless_simd",
+ "fearless_simd_macros",
  "isoplot-eval",
  "isoplot-expr",
  "isoplot-math",
@@ -3441,6 +3443,8 @@ name = "isoplot-eval"
 version = "0.1.0"
 dependencies = [
  "cranelift",
+ "fearless_simd",
+ "fearless_simd_macros",
  "isoplot-tape",
 ]
 

@@ -126,7 +126,6 @@ where
         if tag.level() >= self.max_level {
             return true;
         }
-
         let (min_p, size) = tag.min_point_size();
         self.scalar_field.is_flat(min_p, size)
     }

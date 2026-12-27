@@ -12,6 +12,8 @@ isoplot-mesh.workspace = true
 isoplot-tape.workspace = true
 bytemuck.workspace = true
 dashmap.workspace = true
+fearless_simd.workspace = true
+fearless_simd_macros.workspace = true
 
 [dependencies.isoplot-eval]
 workspace = true

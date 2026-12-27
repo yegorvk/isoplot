@@ -1,3 +1,4 @@
+use core::slice;
 use std::mem::{self, MaybeUninit};
 
 use isoplot_tape::{Dual, Interval, Schema, Slot, ValueType};
@@ -5,7 +6,28 @@ use isoplot_tape::{Dual, Interval, Schema, Slot, ValueType};
 #[derive(Copy, Clone)]
 #[repr(transparent)]
 pub struct Tile<T, const N: usize> {
-    data: [T; N],
+    pub values: [T; N],
+}
+
+impl<const N: usize, T> Tile<T, N> {
+    #[inline]
+    pub fn new(values: impl Into<[T; N]>) -> Self {
+        Self {
+            values: values.into(),
+        }
+    }
+
+    #[inline]
+    pub fn to_array(self) -> [T; N] {
+        self.values
+    }
+}
+
+impl<T> From<T> for Tile<T, 1> {
+    #[inline]
+    fn from(value: T) -> Self {
+        Self { values: [value] }
+    }
 }
 
 pub unsafe trait Layout<const TILE_LEN: usize = 1>: Copy {
@@ -30,6 +52,65 @@ pub unsafe trait Layout<const TILE_LEN: usize = 1>: Copy {
         assert_eq!(Self::Schema::field_ty(index), ValueType::F32);
         unsafe { field_ptr(self as *const Self, index).read() }
     }
+}
+
+pub unsafe trait LayoutCompatible<L: Layout<TILE_LEN>, const TILE_LEN: usize = 1>:
+    Copy
+{
+    #[inline]
+    fn cast(self) -> L {
+        unsafe { (&self as *const Self).cast::<L>().read() }
+    }
+
+    #[inline]
+    fn cast_from(layout: L) -> Self {
+        unsafe { (&layout as *const L).cast::<Self>().read() }
+    }
+}
+
+unsafe impl LayoutCompatible<i32> for i32 {}
+unsafe impl LayoutCompatible<f32> for f32 {}
+
+unsafe impl<const TILE_LEN: usize> LayoutCompatible<Tile<i32, TILE_LEN>, TILE_LEN>
+    for Tile<i32, TILE_LEN>
+{
+}
+unsafe impl<const TILE_LEN: usize> LayoutCompatible<Tile<f32, TILE_LEN>, TILE_LEN>
+    for Tile<f32, TILE_LEN>
+{
+}
+
+unsafe impl<const TILE_LEN: usize> LayoutCompatible<Tile<i32, TILE_LEN>, TILE_LEN>
+    for [i32; TILE_LEN]
+{
+}
+unsafe impl<const TILE_LEN: usize> LayoutCompatible<Tile<f32, TILE_LEN>, TILE_LEN>
+    for [f32; TILE_LEN]
+{
+}
+
+unsafe impl LayoutCompatible<f32> for Tile<f32, 1> {}
+unsafe impl LayoutCompatible<Tile<f32, 1>> for f32 {}
+
+unsafe impl<const TILE_LEN: usize, const N: usize, T, L: Layout<TILE_LEN>>
+    LayoutCompatible<[L; N], TILE_LEN> for [T; N]
+where
+    T: LayoutCompatible<L, TILE_LEN>,
+{
+}
+
+unsafe impl<const TILE_LEN: usize, const N: usize, T, L: Layout<TILE_LEN>>
+    LayoutCompatible<Dual<L, N>, TILE_LEN> for Dual<T, N>
+where
+    T: LayoutCompatible<L, TILE_LEN>,
+{
+}
+
+unsafe impl<const TILE_LEN: usize, T, L: Layout<TILE_LEN>> LayoutCompatible<Interval<L>, TILE_LEN>
+    for Interval<T>
+where
+    T: LayoutCompatible<L, TILE_LEN>,
+{
 }
 
 pub(crate) unsafe trait WriteLayout<const TILE_LEN: usize> {

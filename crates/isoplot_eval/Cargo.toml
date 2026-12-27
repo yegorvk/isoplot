@@ -8,6 +8,8 @@ rust-version.workspace = true
 
 [dependencies]
 isoplot-tape.workspace = true
+fearless_simd.workspace = true
+fearless_simd_macros.workspace = true
 
 # [dependencies.bytemuck]
 # workspace = true

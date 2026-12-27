@@ -11,7 +11,7 @@ pub use instr::{DynValueId, Instr, ParamIndex, ValueId, ValueRepr};
 #[derive(Debug)]
 pub struct ValidateError(());
 
-#[derive_where(Debug)]
+#[derive_where(Clone, Debug)]
 pub struct Tape<I, R> {
     inner: DynTape,
     _marker: PhantomData<fn(I) -> R>,
@@ -50,7 +50,7 @@ impl<I: Schema, R: Schema> Tape<I, R> {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct DynTape {
     params: Vec<ValueType>,
     instrs: Vec<Instr>,

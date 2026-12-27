@@ -16,7 +16,7 @@ use cranelift::{
 
 use crate::{
     kernel::{Evaluate, Kernel},
-    layout::{Layout, WriteLayout},
+    layout::{Layout, LayoutCompatible, WriteLayout},
 };
 use isoplot_tape::{Instr, Schema, Tape, ValueType};
 
@@ -67,12 +67,16 @@ impl<I: Layout, R: Layout> Kernel<I, R> for Cranelift<I, R> {
 
 unsafe impl<I: Layout, R: Layout> Evaluate<I, R> for Cranelift<I, R> {
     #[inline]
-    fn evaluate(&self, params: I) -> R {
+    fn evaluate<T, B>(&self, params: T) -> B
+    where
+        T: LayoutCompatible<I>,
+        B: LayoutCompatible<R>,
+    {
         let mut result: MaybeUninit<R> = MaybeUninit::uninit();
 
         if R::NUM_FIELDS == 1 {
             let func = unsafe { mem::transmute::<*const u8, SingleEvalFunc>(self.code) };
-            let raw_result = func(&params as *const I as *const ());
+            let raw_result = func(&params as *const _ as *const ());
             match <R::Schema>::field_ty(0) {
                 ValueType::I32 => result.write_i32(0, [raw_result.to_bits() as i32]),
                 ValueType::Bool => unreachable!(),
@@ -80,10 +84,10 @@ unsafe impl<I: Layout, R: Layout> Evaluate<I, R> for Cranelift<I, R> {
             };
         } else {
             let func = unsafe { mem::transmute::<*const u8, MultiEvalFunc>(self.code) };
-            func(&params as *const I as *const (), result.as_mut_ptr().cast());
+            func(&params as *const _ as *const (), result.as_mut_ptr().cast());
         }
 
-        unsafe { result.assume_init() }
+        B::cast_from(unsafe { result.assume_init() })
     }
 }
 
@@ -481,7 +485,9 @@ mod tests {
         let (x, y) = (1.75f32, -0.5f32);
         let expected = (-((x + y) * x - y) / y).abs().min(x).max(y) + 0.5;
         assert_eq!(
-            Cranelift::<_, f32>::new(&tape).evaluator().evaluate([x, y]),
+            Cranelift::<[f32; 2], f32>::new(&tape)
+                .evaluator()
+                .evaluate::<_, f32>([x, y]),
             expected
         );
     }
@@ -518,7 +524,9 @@ mod tests {
             + x.powf(y);
 
         assert_eq!(
-            Cranelift::<_, f32>::new(&tape).evaluator().evaluate([x, y]),
+            Cranelift::<[f32; 2], f32>::new(&tape)
+                .evaluator()
+                .evaluate::<_, f32>([x, y]),
             expected
         );
     }
@@ -540,7 +548,9 @@ mod tests {
 
         let x = 1.5f32;
         assert_eq!(
-            Cranelift::<_, f32>::new(&tape).evaluator().evaluate(x),
+            Cranelift::<f32, f32>::new(&tape)
+                .evaluator()
+                .evaluate::<_, f32>(x),
             6.0 + x.powi(3)
         );
     }
@@ -552,14 +562,14 @@ mod tests {
         let y = b.f32_param(1);
         b.f32_div(x, y);
 
-        let tape: Tape<_, Slot<f32>> = Tape::new(b.build().unwrap()).unwrap();
+        let tape: Tape<[Slot<f32>; 2], Slot<f32>> = Tape::new(b.build().unwrap()).unwrap();
 
-        let kernel = Cranelift::<_, f32>::new(&tape);
+        let kernel = Cranelift::<[f32; 2], f32>::new(&tape);
         let evaluator = kernel.evaluator();
 
-        assert_eq!(evaluator.evaluate([3.0, -2.0]), -1.5);
-        assert_eq!(evaluator.evaluate([1.0, 0.0]), f32::INFINITY);
-        assert_eq!(evaluator.evaluate([1.0, -0.0]), -f32::INFINITY);
+        assert_eq!(evaluator.evaluate::<_, f32>([3.0, -2.0]), -1.5);
+        assert_eq!(evaluator.evaluate::<_, f32>([1.0, 0.0]), f32::INFINITY);
+        assert_eq!(evaluator.evaluate::<_, f32>([1.0, -0.0]), -f32::INFINITY);
     }
 
     #[test]
@@ -570,13 +580,13 @@ mod tests {
 
         let tape: Tape<_, Slot<f32>> = Tape::new(b.build().unwrap()).unwrap();
 
-        let kernel = Cranelift::<_, f32>::new(&tape);
+        let kernel = Cranelift::<f32, f32>::new(&tape);
         let evaluator = kernel.evaluator();
 
-        assert_eq!(evaluator.evaluate(-3.5), -1.0);
-        assert_eq!(evaluator.evaluate(2.0), 1.0);
-        assert_eq!(evaluator.evaluate(0.0), 1.0);
-        assert_eq!(evaluator.evaluate(-0.0), -1.0);
+        assert_eq!(evaluator.evaluate::<_, f32>(-3.5), -1.0);
+        assert_eq!(evaluator.evaluate::<_, f32>(2.0), 1.0);
+        assert_eq!(evaluator.evaluate::<_, f32>(0.0), 1.0);
+        assert_eq!(evaluator.evaluate::<_, f32>(-0.0), -1.0);
     }
 
     #[test]
@@ -591,14 +601,14 @@ mod tests {
         let both = b.and(lt, pos);
         b.f32_sel(both, x, y);
 
-        let tape: Tape<_, Slot<f32>> = Tape::new(b.build().unwrap()).unwrap();
+        let tape: Tape<[Slot<f32>; 2], Slot<f32>> = Tape::new(b.build().unwrap()).unwrap();
 
-        let kernel = Cranelift::<_, f32>::new(&tape);
+        let kernel = Cranelift::<[f32; 2], f32>::new(&tape);
         let evaluator = kernel.evaluator();
 
-        assert_eq!(evaluator.evaluate([1.0, 2.0]), 1.0);
-        assert_eq!(evaluator.evaluate([-1.0, 2.0]), 2.0);
-        assert_eq!(evaluator.evaluate([3.0, 2.0]), 2.0);
+        assert_eq!(evaluator.evaluate::<_, f32>([1.0, 2.0]), 1.0);
+        assert_eq!(evaluator.evaluate::<_, f32>([-1.0, 2.0]), 2.0);
+        assert_eq!(evaluator.evaluate::<_, f32>([3.0, 2.0]), 2.0);
     }
 
     #[test]
@@ -623,7 +633,9 @@ mod tests {
 
         let tape: Tape<_, Slot<f32>> = Tape::new(b.build().unwrap()).unwrap();
         assert_eq!(
-            Cranelift::<_, f32>::new(&tape).evaluator().evaluate(0.5),
+            Cranelift::<f32, f32>::new(&tape)
+                .evaluator()
+                .evaluate::<_, f32>(0.5),
             4.5
         );
     }
@@ -641,9 +653,9 @@ mod tests {
 
         let (x, y) = (1.5f32, 2.25f32);
         assert_eq!(
-            Cranelift::<_, [f32; 3]>::new(&tape)
+            Cranelift::<[f32; 2], [f32; 3]>::new(&tape)
                 .evaluator()
-                .evaluate([x, y]),
+                .evaluate::<_, [f32; 3]>([x, y]),
             [x + y, x * y, x - y]
         );
     }

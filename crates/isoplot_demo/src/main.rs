@@ -15,12 +15,13 @@ use bevy::{
 
 use crate::{
     controls::{CameraControls, CameraControlsPlugin},
-    equation::{CraneliftBackend, Equation, FallbackBackend, render_diagnostics},
+    equation::{Equation, FallbackBackend, render_diagnostics},
     plot::{Plot, PlotPlugin},
 };
 
 //const DEFAULT_EQUATION: &str = "max(x^2 + y^2 - z^3 - 8.0, y - (x^2 + z^2))";
-const DEFAULT_EQUATION: &str = "y - sin(x^2 + z^2)";
+const DEFAULT_EQUATION: &str = "max(x*x + y*y - z*z - 8.0, y - 1 / (x*x + z*z))";
+//const DEFAULT_EQUATION: &str = "y - sin(x^2 + z^2)";
 //const DEFAULT_EQUATION: &str = "y - sin(ln(abs(cos(x^2 - z^2)) + 1))";
 
 #[derive(Resource)]
@@ -181,7 +182,11 @@ fn submit_equation(
 }
 
 fn create_plot(equation: Equation) -> Plot {
-    Plot::new(equation.into_source::<FallbackBackend>(), 4, 6)
+    Plot::new(
+        equation.simd_source::<FallbackBackend<8>, FallbackBackend>(),
+        4,
+        6,
+    )
 }
 
 fn toggle_focus(

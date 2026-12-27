@@ -2,9 +2,9 @@ mod backend;
 mod kernel;
 mod layout;
 
-pub use backend::Fallback;
 pub use kernel::{Evaluate, Kernel};
+pub use layout::{Layout, Tile};
 
 #[cfg(feature = "cranelift")]
 pub use backend::Cranelift;
-pub use layout::Layout;
+pub use backend::Fallback;

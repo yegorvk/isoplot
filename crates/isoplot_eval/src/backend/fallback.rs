@@ -1,61 +1,125 @@
-use std::{cell::RefCell, iter, marker::PhantomData, mem::MaybeUninit, sync::Arc};
+use std::{cell::RefCell, iter, marker::PhantomData, mem::MaybeUninit, ops::DerefMut, sync::Arc};
 
 use crate::{
     kernel::{Evaluate, Kernel},
-    layout::{Layout, WriteLayout},
+    layout::{Layout, LayoutCompatible, WriteLayout},
 };
+use fearless_simd::{
+    Bytes, Level, Select, Simd, SimdBase, SimdFloat, SimdFrom, SimdInt, SimdMask, dispatch, f32x8,
+    i32x8, mask32x8, u32x8,
+};
+use fearless_simd_macros::simd;
 use isoplot_tape::{Instr, Schema, Tape, ValueId, ValueType};
 
 #[derive(Copy, Clone)]
 #[repr(transparent)]
-struct RawValue(u32);
+struct RawValue<const TILE_LEN: usize = 1>([u32; TILE_LEN]);
+
+impl<const TILE_LEN: usize> RawValue<TILE_LEN> {
+    const ZERO: Self = Self([0; TILE_LEN]);
+}
 
 impl RawValue {
-    const ZERO: Self = Self(0);
-
-    fn from_i32(value: i32) -> Self {
-        Self(value as u32)
+    fn to_i32(self) -> i32 {
+        self.0[0] as i32
     }
 
-    fn from_bool(value: bool) -> Self {
-        Self(value as u32)
+    fn to_bool(self) -> bool {
+        self.0[0] != 0
     }
 
-    fn from_f32(value: f32) -> Self {
-        Self(value.to_bits())
-    }
-
-    fn as_i32(self) -> i32 {
-        self.0 as i32
-    }
-
-    fn as_bool(self) -> bool {
-        self.0 != 0
-    }
-
-    fn as_f32(self) -> f32 {
-        f32::from_bits(self.0)
+    fn to_f32(self) -> f32 {
+        f32::from_bits(self.0[0])
     }
 }
 
-impl From<i32> for RawValue {
+impl RawValue<8> {
+    #[inline(always)]
+    fn to_u32_s<S: Simd>(self, simd: S) -> u32x8<S> {
+        u32x8::simd_from(simd, self.0)
+    }
+
+    #[inline(always)]
+    fn to_i32_s<S: Simd>(self, simd: S) -> i32x8<S> {
+        self.to_u32_s(simd).bitcast()
+    }
+
+    #[inline(always)]
+    fn to_bool_s<S: Simd>(self, simd: S) -> mask32x8<S> {
+        mask32x8::from_vector(self.to_i32_s(simd))
+    }
+
+    #[inline(always)]
+    fn to_f32_s<S: Simd>(self, simd: S) -> f32x8<S> {
+        self.to_u32_s(simd).bitcast()
+    }
+}
+
+impl<const TILE_LEN: usize> From<u32> for RawValue<TILE_LEN> {
+    fn from(value: u32) -> Self {
+        Self([value; TILE_LEN])
+    }
+}
+
+impl<const TILE_LEN: usize> From<i32> for RawValue<TILE_LEN> {
     fn from(value: i32) -> Self {
-        Self::from_i32(value)
+        Self([value as u32; TILE_LEN])
     }
 }
 
-impl From<f32> for RawValue {
+impl<const TILE_LEN: usize> From<[i32; TILE_LEN]> for RawValue<TILE_LEN> {
+    fn from(value: [i32; TILE_LEN]) -> Self {
+        Self(value.map(|v| v as u32))
+    }
+}
+
+impl<const TILE_LEN: usize> From<[f32; TILE_LEN]> for RawValue<TILE_LEN> {
+    fn from(value: [f32; TILE_LEN]) -> Self {
+        Self(value.map(|v| v.to_bits()))
+    }
+}
+
+impl From<bool> for RawValue {
+    fn from(value: bool) -> Self {
+        Self([value as u32; 1])
+    }
+}
+
+impl<const TILE_LEN: usize> From<f32> for RawValue<TILE_LEN> {
     fn from(value: f32) -> Self {
-        Self::from_f32(value)
+        Self([value.to_bits(); TILE_LEN])
     }
 }
 
-pub struct Fallback<I: Layout, R: Layout> {
+impl<S: Simd> From<i32x8<S>> for RawValue<8> {
+    #[inline(always)]
+    fn from(value: i32x8<S>) -> Self {
+        Self(value.bitcast::<u32x8<S>>().to_array())
+    }
+}
+
+impl<S: Simd> From<mask32x8<S>> for RawValue<8> {
+    #[inline(always)]
+    fn from(value: mask32x8<S>) -> Self {
+        Self(value.to_vector().bitcast::<u32x8<S>>().to_array())
+    }
+}
+
+impl<S: Simd> From<f32x8<S>> for RawValue<8> {
+    #[inline(always)]
+    fn from(value: f32x8<S>) -> Self {
+        Self(value.bitcast::<u32x8<S>>().to_array())
+    }
+}
+
+pub struct Fallback<I: Layout<TILE_LEN>, R: Layout<TILE_LEN>, const TILE_LEN: usize = 1> {
     tape: Arc<Tape<I::Schema, R::Schema>>,
     _marker: PhantomData<fn(I) -> R>,
 }
 
-impl<I: Layout, R: Layout> Clone for Fallback<I, R> {
+impl<const TILE_LEN: usize, I: Layout<TILE_LEN>, R: Layout<TILE_LEN>> Clone
+    for Fallback<I, R, TILE_LEN>
+{
     fn clone(&self) -> Self {
         Self {
             tape: Arc::clone(&self.tape),
@@ -64,7 +128,7 @@ impl<I: Layout, R: Layout> Clone for Fallback<I, R> {
     }
 }
 
-impl<I: Layout, R: Layout> Fallback<I, R> {
+impl<const TILE_LEN: usize, I: Layout<TILE_LEN>, R: Layout<TILE_LEN>> Fallback<I, R, TILE_LEN> {
     pub fn new(tape: Tape<I::Schema, R::Schema>) -> Self {
         Self {
             tape: Arc::new(tape),
@@ -73,9 +137,14 @@ impl<I: Layout, R: Layout> Fallback<I, R> {
     }
 }
 
-impl<I: Layout, R: Layout> Kernel<I, R> for Fallback<I, R> {
+impl<const TILE_LEN: usize, I, R> Kernel<I, R, TILE_LEN> for Fallback<I, R, TILE_LEN>
+where
+    I: Layout<TILE_LEN>,
+    R: Layout<TILE_LEN>,
+    Evaluator<I, R, TILE_LEN>: Evaluate<I, R, TILE_LEN>,
+{
     type Evaluator<'a>
-        = Evaluator<I, R>
+        = Evaluator<I, R, TILE_LEN>
     where
         Self: 'a;
 
@@ -88,83 +157,88 @@ impl<I: Layout, R: Layout> Kernel<I, R> for Fallback<I, R> {
     }
 }
 
-pub struct Evaluator<I: Layout, R: Layout> {
+pub struct Evaluator<I: Layout<TILE_LEN>, R: Layout<TILE_LEN>, const TILE_LEN: usize = 1> {
     tape: Arc<Tape<I::Schema, R::Schema>>,
-    buf: RefCell<Vec<RawValue>>,
+    buf: RefCell<Vec<RawValue<TILE_LEN>>>,
     _marker: PhantomData<fn(I) -> R>,
 }
 
 unsafe impl<I: Layout, R: Layout> Evaluate<I, R> for Evaluator<I, R> {
     #[inline]
-    fn evaluate(&self, params: I) -> R {
+    fn evaluate<T, B>(&self, params: T) -> B
+    where
+        T: LayoutCompatible<I>,
+        B: LayoutCompatible<R>,
+    {
+        let params = params.cast();
         let mut buf = self.buf.borrow_mut();
 
         for (i, instr) in self.tape.instrs().iter().enumerate() {
-            let v_i32 = |id: ValueId<i32>| buf[id.index()].as_i32();
-            let v_bool = |id: ValueId<bool>| buf[id.index()].as_bool();
-            let v_f32 = |id: ValueId<f32>| buf[id.index()].as_f32();
+            let v_i32 = |id: ValueId<i32>| buf[id.index()].to_i32();
+            let v_bool = |id: ValueId<bool>| buf[id.index()].to_bool();
+            let v_f32 = |id: ValueId<f32>| buf[id.index()].to_f32();
 
             buf[i] = match *instr {
-                Instr::I32Const(value) => RawValue::from_i32(value.unwrap_inline()),
-                Instr::BoolConst(value) => RawValue::from_bool(value.unwrap_inline()),
-                Instr::F32Const(value) => RawValue::from_f32(value.unwrap_inline()),
+                Instr::I32Const(value) => value.unwrap_inline().into(),
+                Instr::BoolConst(value) => value.unwrap_inline().into(),
+                Instr::F32Const(value) => value.unwrap_inline().into(),
 
                 Instr::I32Copy(src) => buf[src.index()],
                 Instr::BoolCopy(src) => buf[src.index()],
                 Instr::F32Copy(src) => buf[src.index()],
 
-                Instr::I32Param(index) => RawValue::from_i32(params.get_i32(index.0 as usize)[0]),
+                Instr::I32Param(index) => params.get_i32(index.0 as usize)[0].into(),
                 Instr::BoolParam(_) => unreachable!(),
-                Instr::F32Param(index) => RawValue::from_f32(params.get_f32(index.0 as usize)[0]),
+                Instr::F32Param(index) => params.get_f32(index.0 as usize)[0].into(),
 
-                Instr::I32Add(lhs, rhs) => RawValue::from_i32(v_i32(lhs).wrapping_add(v_i32(rhs))),
-                Instr::I32Sub(lhs, rhs) => RawValue::from_i32(v_i32(lhs).wrapping_sub(v_i32(rhs))),
-                Instr::I32Mul(lhs, rhs) => RawValue::from_i32(v_i32(lhs).wrapping_mul(v_i32(rhs))),
+                Instr::I32Add(lhs, rhs) => (v_i32(lhs).wrapping_add(v_i32(rhs))).into(),
+                Instr::I32Sub(lhs, rhs) => (v_i32(lhs).wrapping_sub(v_i32(rhs))).into(),
+                Instr::I32Mul(lhs, rhs) => (v_i32(lhs).wrapping_mul(v_i32(rhs))).into(),
 
-                Instr::I32Eq(lhs, rhs) => RawValue::from_bool(v_i32(lhs) == v_i32(rhs)),
-                Instr::I32Ne(lhs, rhs) => RawValue::from_bool(v_i32(lhs) != v_i32(rhs)),
-                Instr::I32Lt(lhs, rhs) => RawValue::from_bool(v_i32(lhs) < v_i32(rhs)),
-                Instr::I32Le(lhs, rhs) => RawValue::from_bool(v_i32(lhs) <= v_i32(rhs)),
-                Instr::I32Gt(lhs, rhs) => RawValue::from_bool(v_i32(lhs) > v_i32(rhs)),
-                Instr::I32Ge(lhs, rhs) => RawValue::from_bool(v_i32(lhs) >= v_i32(rhs)),
+                Instr::I32Eq(lhs, rhs) => (v_i32(lhs) == v_i32(rhs)).into(),
+                Instr::I32Ne(lhs, rhs) => (v_i32(lhs) != v_i32(rhs)).into(),
+                Instr::I32Lt(lhs, rhs) => (v_i32(lhs) < v_i32(rhs)).into(),
+                Instr::I32Le(lhs, rhs) => (v_i32(lhs) <= v_i32(rhs)).into(),
+                Instr::I32Gt(lhs, rhs) => (v_i32(lhs) > v_i32(rhs)).into(),
+                Instr::I32Ge(lhs, rhs) => (v_i32(lhs) >= v_i32(rhs)).into(),
 
-                Instr::Not(src) => RawValue::from_bool(!v_bool(src)),
-                Instr::And(lhs, rhs) => RawValue::from_bool(v_bool(lhs) & v_bool(rhs)),
-                Instr::Or(lhs, rhs) => RawValue::from_bool(v_bool(lhs) | v_bool(rhs)),
-                Instr::Xor(lhs, rhs) => RawValue::from_bool(v_bool(lhs) ^ v_bool(rhs)),
+                Instr::Not(src) => (!v_bool(src)).into(),
+                Instr::And(lhs, rhs) => (v_bool(lhs) & v_bool(rhs)).into(),
+                Instr::Or(lhs, rhs) => (v_bool(lhs) | v_bool(rhs)).into(),
+                Instr::Xor(lhs, rhs) => (v_bool(lhs) ^ v_bool(rhs)).into(),
 
-                Instr::I32FromBool(src) => RawValue::from_i32(v_bool(src) as i32),
-                Instr::F32FromI32(src) => RawValue::from_f32(v_i32(src) as f32),
-                Instr::F32FromBool(src) => RawValue::from_f32(v_bool(src) as i32 as f32),
+                Instr::I32FromBool(src) => (v_bool(src) as i32).into(),
+                Instr::F32FromI32(src) => (v_i32(src) as f32).into(),
+                Instr::F32FromBool(src) => (v_bool(src) as i32 as f32).into(),
 
-                Instr::F32Neg(src) => RawValue::from_f32(-v_f32(src)),
-                Instr::F32Abs(src) => RawValue::from_f32(v_f32(src).abs()),
-                Instr::F32Sign(src) => RawValue::from_f32(1.0f32.copysign(v_f32(src))),
-                Instr::F32Floor(src) => RawValue::from_f32(v_f32(src).floor()),
-                Instr::F32Add(lhs, rhs) => RawValue::from_f32(v_f32(lhs) + v_f32(rhs)),
-                Instr::F32Sub(lhs, rhs) => RawValue::from_f32(v_f32(lhs) - v_f32(rhs)),
-                Instr::F32Mul(lhs, rhs) => RawValue::from_f32(v_f32(lhs) * v_f32(rhs)),
-                Instr::F32Div(lhs, rhs) => RawValue::from_f32(v_f32(lhs) / v_f32(rhs)),
-                Instr::F32Rem(lhs, rhs) => RawValue::from_f32(v_f32(lhs).rem_euclid(v_f32(rhs))),
-                Instr::F32Min(lhs, rhs) => RawValue::from_f32(v_f32(lhs).min(v_f32(rhs))),
-                Instr::F32Max(lhs, rhs) => RawValue::from_f32(v_f32(lhs).max(v_f32(rhs))),
-                Instr::F32Powf(lhs, rhs) => RawValue::from_f32(v_f32(lhs).powf(v_f32(rhs))),
-                Instr::F32Powi(lhs, rhs) => RawValue::from_f32(v_f32(lhs).powi(v_i32(rhs))),
+                Instr::F32Neg(src) => (-v_f32(src)).into(),
+                Instr::F32Abs(src) => (v_f32(src).abs()).into(),
+                Instr::F32Sign(src) => (1.0f32.copysign(v_f32(src))).into(),
+                Instr::F32Floor(src) => (v_f32(src).floor()).into(),
+                Instr::F32Add(lhs, rhs) => (v_f32(lhs).algebraic_add(v_f32(rhs))).into(),
+                Instr::F32Sub(lhs, rhs) => (v_f32(lhs).algebraic_sub(v_f32(rhs))).into(),
+                Instr::F32Mul(lhs, rhs) => (v_f32(lhs).algebraic_mul(v_f32(rhs))).into(),
+                Instr::F32Div(lhs, rhs) => (v_f32(lhs).algebraic_div(v_f32(rhs))).into(),
+                Instr::F32Rem(lhs, rhs) => (v_f32(lhs).rem_euclid(v_f32(rhs))).into(),
+                Instr::F32Min(lhs, rhs) => (v_f32(lhs).min(v_f32(rhs))).into(),
+                Instr::F32Max(lhs, rhs) => (v_f32(lhs).max(v_f32(rhs))).into(),
+                Instr::F32Powf(lhs, rhs) => (v_f32(lhs).powf(v_f32(rhs))).into(),
+                Instr::F32Powi(lhs, rhs) => (v_f32(lhs).powi(v_i32(rhs))).into(),
 
-                Instr::F32Exp(src) => RawValue::from_f32(v_f32(src).exp()),
-                Instr::F32Ln(src) => RawValue::from_f32(v_f32(src).ln()),
-                Instr::F32Lg(src) => RawValue::from_f32(v_f32(src).log10()),
-                Instr::F32Sin(src) => RawValue::from_f32(v_f32(src).sin()),
-                Instr::F32Cos(src) => RawValue::from_f32(v_f32(src).cos()),
-                Instr::F32Tan(src) => RawValue::from_f32(v_f32(src).tan()),
-                Instr::F32Cot(src) => RawValue::from_f32(v_f32(src).tan().recip()),
+                Instr::F32Exp(src) => (v_f32(src).exp()).into(),
+                Instr::F32Ln(src) => (v_f32(src).ln()).into(),
+                Instr::F32Lg(src) => (v_f32(src).log10()).into(),
+                Instr::F32Sin(src) => (v_f32(src).sin()).into(),
+                Instr::F32Cos(src) => (v_f32(src).cos()).into(),
+                Instr::F32Tan(src) => (v_f32(src).tan()).into(),
+                Instr::F32Cot(src) => (v_f32(src).tan().recip()).into(),
 
-                Instr::F32Eq(lhs, rhs) => RawValue::from_bool(v_f32(lhs) == v_f32(rhs)),
-                Instr::F32Ne(lhs, rhs) => RawValue::from_bool(v_f32(lhs) != v_f32(rhs)),
-                Instr::F32Lt(lhs, rhs) => RawValue::from_bool(v_f32(lhs) < v_f32(rhs)),
-                Instr::F32Le(lhs, rhs) => RawValue::from_bool(v_f32(lhs) <= v_f32(rhs)),
-                Instr::F32Gt(lhs, rhs) => RawValue::from_bool(v_f32(lhs) > v_f32(rhs)),
-                Instr::F32Ge(lhs, rhs) => RawValue::from_bool(v_f32(lhs) >= v_f32(rhs)),
+                Instr::F32Eq(lhs, rhs) => (v_f32(lhs) == v_f32(rhs)).into(),
+                Instr::F32Ne(lhs, rhs) => (v_f32(lhs) != v_f32(rhs)).into(),
+                Instr::F32Lt(lhs, rhs) => (v_f32(lhs) < v_f32(rhs)).into(),
+                Instr::F32Le(lhs, rhs) => (v_f32(lhs) <= v_f32(rhs)).into(),
+                Instr::F32Gt(lhs, rhs) => (v_f32(lhs) > v_f32(rhs)).into(),
+                Instr::F32Ge(lhs, rhs) => (v_f32(lhs) >= v_f32(rhs)).into(),
 
                 Instr::I32Sel(cond, v_true, v_false) => {
                     buf[if v_bool(cond) { v_true } else { v_false }.index()]
@@ -173,9 +247,7 @@ unsafe impl<I: Layout, R: Layout> Evaluate<I, R> for Evaluator<I, R> {
                     buf[if v_bool(cond) { v_true } else { v_false }.index()]
                 }
 
-                Instr::F32IsPoison(value) => {
-                    RawValue::from_bool(buf[value.index()].as_f32().is_finite())
-                }
+                Instr::F32IsPoison(value) => (!buf[value.index()].to_f32().is_finite()).into(),
             };
         }
 
@@ -185,13 +257,138 @@ unsafe impl<I: Layout, R: Layout> Evaluate<I, R> for Evaluator<I, R> {
         for (i, (value, ty)) in iter::zip(raw_results.iter(), <R::Schema>::field_tys()).enumerate()
         {
             match ty {
-                ValueType::I32 => result.write_i32(i, [value.as_i32()]),
+                ValueType::I32 => result.write_i32(i, [value.to_i32()]),
                 ValueType::Bool => panic!("boolean results are not supported"),
-                ValueType::F32 => result.write_f32(i, [value.as_f32()]),
+                ValueType::F32 => result.write_f32(i, [value.to_f32()]),
             }
         }
 
-        unsafe { result.assume_init() }
+        B::cast_from(unsafe { result.assume_init() })
+    }
+}
+
+unsafe impl<I: Layout<8>, R: Layout<8>> Evaluate<I, R, 8> for Evaluator<I, R, 8> {
+    #[inline]
+    fn evaluate<T, B>(&self, params: T) -> B
+    where
+        T: LayoutCompatible<I, 8>,
+        B: LayoutCompatible<R, 8>,
+    {
+        let params = params.cast();
+        let mut buf = self.buf.borrow_mut();
+
+        #[simd]
+        fn process<S: Simd, I: Layout<8>>(
+            simd: S,
+            instrs: &[Instr],
+            params: I,
+            buf: &mut [RawValue<8>],
+        ) {
+            for (i, instr) in instrs.iter().enumerate() {
+                let v_i32 = |id: ValueId<i32>| buf[id.index()].to_i32_s(simd);
+                let v_bool = |id: ValueId<bool>| buf[id.index()].to_bool_s(simd);
+                let v_f32 = |id: ValueId<f32>| buf[id.index()].to_f32_s(simd);
+
+                buf[i] = match *instr {
+                    Instr::I32Const(value) => value.unwrap_inline().into(),
+                    Instr::BoolConst(value) => {
+                        0u32.wrapping_sub(value.unwrap_inline() as u32).into()
+                    }
+                    Instr::F32Const(value) => value.unwrap_inline().into(),
+
+                    Instr::I32Copy(src) => buf[src.index()],
+                    Instr::BoolCopy(src) => buf[src.index()],
+                    Instr::F32Copy(src) => buf[src.index()],
+
+                    Instr::I32Param(index) => params.get_i32(index.0 as usize).into(),
+                    Instr::BoolParam(_) => unreachable!(),
+                    Instr::F32Param(index) => params.get_f32(index.0 as usize).into(),
+
+                    Instr::I32Add(lhs, rhs) => (v_i32(lhs) + v_i32(rhs)).into(),
+                    Instr::I32Sub(lhs, rhs) => (v_i32(lhs) - v_i32(rhs)).into(),
+                    Instr::I32Mul(lhs, rhs) => (v_i32(lhs) * v_i32(rhs)).into(),
+
+                    Instr::I32Eq(lhs, rhs) => v_i32(lhs).simd_eq(v_i32(rhs)).into(),
+                    Instr::I32Ne(lhs, rhs) => v_i32(lhs).simd_ne(v_i32(rhs)).into(),
+                    Instr::I32Lt(lhs, rhs) => v_i32(lhs).simd_lt(v_i32(rhs)).into(),
+                    Instr::I32Le(lhs, rhs) => v_i32(lhs).simd_le(v_i32(rhs)).into(),
+                    Instr::I32Gt(lhs, rhs) => v_i32(lhs).simd_gt(v_i32(rhs)).into(),
+                    Instr::I32Ge(lhs, rhs) => v_i32(lhs).simd_ge(v_i32(rhs)).into(),
+
+                    Instr::Not(src) => (!v_bool(src)).into(),
+                    Instr::And(lhs, rhs) => (v_bool(lhs) & v_bool(rhs)).into(),
+                    Instr::Or(lhs, rhs) => (v_bool(lhs) | v_bool(rhs)).into(),
+                    Instr::Xor(lhs, rhs) => (v_bool(lhs) ^ v_bool(rhs)).into(),
+
+                    Instr::I32FromBool(src) => (v_bool(src).to_vector() & 1).into(),
+                    Instr::F32FromI32(src) => v_i32(src).to_float::<f32x8<S>>().into(),
+                    Instr::F32FromBool(src) => {
+                        v_bool(src).to_vector().to_float::<f32x8<S>>().into()
+                    }
+
+                    Instr::F32Neg(src) => (-v_f32(src)).into(),
+                    Instr::F32Abs(src) => (v_f32(src).abs()).into(),
+                    Instr::F32Sign(src) => {
+                        let bits: u32x8<S> = v_f32(src).bitcast();
+                        let sign = bits & (1u32 << 31);
+                        (sign | 1f32.to_bits()).bitcast::<f32x8<S>>().into()
+                    }
+                    Instr::F32Floor(src) => (v_f32(src).floor()).into(),
+                    Instr::F32Add(lhs, rhs) => (v_f32(lhs) + v_f32(rhs)).into(),
+                    Instr::F32Sub(lhs, rhs) => (v_f32(lhs) - v_f32(rhs)).into(),
+                    Instr::F32Mul(lhs, rhs) => (v_f32(lhs) * v_f32(rhs)).into(),
+                    Instr::F32Div(lhs, rhs) => (v_f32(lhs) / v_f32(rhs)).into(),
+                    Instr::F32Rem(lhs, rhs) => {
+                        todo!();
+                    }
+                    Instr::F32Min(lhs, rhs) => (v_f32(lhs).min(v_f32(rhs))).into(),
+                    Instr::F32Max(lhs, rhs) => (v_f32(lhs).max(v_f32(rhs))).into(),
+                    Instr::F32Powf(lhs, rhs) => {
+                        todo!();
+                    }
+                    Instr::F32Powi(lhs, rhs) => todo!(),
+                    Instr::F32Exp(src) => todo!(),
+                    Instr::F32Ln(src) => todo!(),
+                    Instr::F32Lg(src) => todo!(),
+                    Instr::F32Sin(src) => todo!(),
+                    Instr::F32Cos(src) => todo!(),
+                    Instr::F32Tan(src) => todo!(),
+                    Instr::F32Cot(src) => todo!(),
+
+                    Instr::F32Eq(lhs, rhs) => v_f32(lhs).simd_eq(v_f32(rhs)).into(),
+                    Instr::F32Ne(lhs, rhs) => v_f32(lhs).simd_ne(v_f32(rhs)).into(),
+                    Instr::F32Lt(lhs, rhs) => v_f32(lhs).simd_lt(v_f32(rhs)).into(),
+                    Instr::F32Le(lhs, rhs) => v_f32(lhs).simd_le(v_f32(rhs)).into(),
+                    Instr::F32Gt(lhs, rhs) => v_f32(lhs).simd_gt(v_f32(rhs)).into(),
+                    Instr::F32Ge(lhs, rhs) => v_f32(lhs).simd_ge(v_f32(rhs)).into(),
+
+                    Instr::I32Sel(c, v_t, v_f) => v_bool(c).select(v_i32(v_t), v_i32(v_f)).into(),
+                    Instr::F32Sel(c, v_t, v_f) => v_bool(c).select(v_f32(v_t), v_f32(v_f)).into(),
+
+                    Instr::F32IsPoison(value) => {
+                        const MASK: u32 = 0xFFu32 << 23;
+                        let bits = buf[value.index()].to_u32_s(simd);
+                        (bits & MASK).simd_eq(MASK).into()
+                    }
+                };
+            }
+        }
+
+        dispatch!(Level::new(), simd => process(simd, self.tape.instrs(), params, buf.deref_mut()));
+
+        let raw_results = &buf[buf.len() - R::NUM_FIELDS..];
+        let mut result: MaybeUninit<R> = MaybeUninit::uninit();
+
+        for (i, (value, ty)) in iter::zip(raw_results.iter(), <R::Schema>::field_tys()).enumerate()
+        {
+            match ty {
+                ValueType::I32 => result.write_i32(i, value.0.map(|v| v as i32)),
+                ValueType::Bool => panic!("boolean results are not supported"),
+                ValueType::F32 => result.write_f32(i, value.0.map(|v| f32::from_bits(v))),
+            }
+        }
+
+        B::cast_from(unsafe { result.assume_init() })
     }
 }
 
@@ -221,7 +418,9 @@ mod tests {
         let (x, y) = (1.75f32, -0.5f32);
         let expected = (-((x + y) * x - y) / y).abs().min(x).max(y) + 0.5;
         assert_eq!(
-            Fallback::<_, f32>::new(tape).evaluator().evaluate([x, y]),
+            Fallback::<[f32; 2], f32>::new(tape)
+                .evaluator()
+                .evaluate::<_, f32>([x, y]),
             expected
         );
     }
@@ -258,7 +457,9 @@ mod tests {
             + x.powf(y);
 
         assert_eq!(
-            Fallback::<_, f32>::new(tape).evaluator().evaluate([x, y]),
+            Fallback::<[f32; 2], f32>::new(tape)
+                .evaluator()
+                .evaluate::<_, f32>([x, y]),
             expected
         );
     }
@@ -280,7 +481,9 @@ mod tests {
 
         let x = 1.5f32;
         assert_eq!(
-            Fallback::<_, f32>::new(tape).evaluator().evaluate(x),
+            Fallback::<f32, f32>::new(tape)
+                .evaluator()
+                .evaluate::<_, f32>(x),
             6.0 + x.powi(3)
         );
     }
@@ -294,12 +497,12 @@ mod tests {
 
         let tape: Tape<_, Slot<f32>> = Tape::new(b.build().unwrap()).unwrap();
 
-        let kernel = Fallback::<_, f32>::new(tape);
+        let kernel = Fallback::<[f32; 2], f32>::new(tape);
         let evaluator = kernel.evaluator();
 
-        assert_eq!(evaluator.evaluate([3.0, -2.0]), -1.5);
-        assert_eq!(evaluator.evaluate([1.0, 0.0]), f32::INFINITY);
-        assert_eq!(evaluator.evaluate([1.0, -0.0]), -f32::INFINITY);
+        assert_eq!(evaluator.evaluate::<_, f32>([3.0, -2.0]), -1.5);
+        assert_eq!(evaluator.evaluate::<_, f32>([1.0, 0.0]), f32::INFINITY);
+        assert_eq!(evaluator.evaluate::<_, f32>([1.0, -0.0]), -f32::INFINITY);
     }
 
     #[test]
@@ -310,13 +513,13 @@ mod tests {
 
         let tape: Tape<_, Slot<f32>> = Tape::new(b.build().unwrap()).unwrap();
 
-        let kernel = Fallback::<_, f32>::new(tape);
+        let kernel = Fallback::<f32, f32>::new(tape);
         let evaluator = kernel.evaluator();
 
-        assert_eq!(evaluator.evaluate(-3.5), -1.0);
-        assert_eq!(evaluator.evaluate(2.0), 1.0);
-        assert_eq!(evaluator.evaluate(0.0), 1.0);
-        assert_eq!(evaluator.evaluate(-0.0), -1.0);
+        assert_eq!(evaluator.evaluate::<_, f32>(-3.5), -1.0);
+        assert_eq!(evaluator.evaluate::<_, f32>(2.0), 1.0);
+        assert_eq!(evaluator.evaluate::<_, f32>(0.0), 1.0);
+        assert_eq!(evaluator.evaluate::<_, f32>(-0.0), -1.0);
     }
 
     #[test]
@@ -333,12 +536,12 @@ mod tests {
 
         let tape: Tape<_, Slot<f32>> = Tape::new(b.build().unwrap()).unwrap();
 
-        let kernel = Fallback::<_, f32>::new(tape);
+        let kernel = Fallback::<[f32; 2], f32>::new(tape);
         let evaluator = kernel.evaluator();
 
-        assert_eq!(evaluator.evaluate([1.0, 2.0]), 1.0);
-        assert_eq!(evaluator.evaluate([-1.0, 2.0]), 2.0);
-        assert_eq!(evaluator.evaluate([3.0, 2.0]), 2.0);
+        assert_eq!(evaluator.evaluate::<_, f32>([1.0, 2.0]), 1.0);
+        assert_eq!(evaluator.evaluate::<_, f32>([-1.0, 2.0]), 2.0);
+        assert_eq!(evaluator.evaluate::<_, f32>([3.0, 2.0]), 2.0);
     }
 
     #[test]
@@ -362,7 +565,12 @@ mod tests {
         b.f32_add(sum, x);
 
         let tape: Tape<_, Slot<f32>> = Tape::new(b.build().unwrap()).unwrap();
-        assert_eq!(Fallback::<_, f32>::new(tape).evaluator().evaluate(0.5), 4.5);
+        assert_eq!(
+            Fallback::<f32, f32>::new(tape)
+                .evaluator()
+                .evaluate::<_, f32>(0.5),
+            4.5
+        );
     }
 
     #[test]
@@ -378,9 +586,9 @@ mod tests {
 
         let (x, y) = (1.5f32, 2.25f32);
         assert_eq!(
-            Fallback::<_, [f32; 3]>::new(tape)
+            Fallback::<[f32; 2], [f32; 3]>::new(tape)
                 .evaluator()
-                .evaluate([x, y]),
+                .evaluate::<_, [f32; 3]>([x, y]),
             [x + y, x * y, x - y]
         );
     }
