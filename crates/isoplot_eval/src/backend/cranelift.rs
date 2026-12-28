@@ -333,7 +333,7 @@ impl<I: Layout, R: Layout> Translator<'_, I, R> {
             Instr::F32Sub(lhs, rhs) => self.b.ins().fsub(values[lhs.index()], values[rhs.index()]),
             Instr::F32Mul(lhs, rhs) => self.b.ins().fmul(values[lhs.index()], values[rhs.index()]),
             Instr::F32Div(lhs, rhs) => self.b.ins().fdiv(values[lhs.index()], values[rhs.index()]),
-            Instr::F32Rem(lhs, rhs) => {
+            Instr::F32PosMod(lhs, rhs) => {
                 self.call("fmod_euclid", &[values[lhs.index()], values[rhs.index()]])
             }
 

@@ -1,8 +1,14 @@
-use std::{cell::RefCell, iter, marker::PhantomData, mem::MaybeUninit, ops::DerefMut, sync::Arc};
+use std::{
+    array, cell::RefCell, iter, marker::PhantomData, mem::MaybeUninit, ops::DerefMut, sync::Arc,
+};
 
 use crate::{
     kernel::{Evaluate, Kernel},
     layout::{Layout, LayoutCompatible, WriteLayout},
+    math::{
+        f32_cos_s, f32_cot_s, f32_exp_s, f32_log10_s, f32_logn_s, f32_pos_rem_fast_s, f32_powf_s,
+        f32_powi_slow_s, f32_sin_s, f32_tan_s,
+    },
 };
 use fearless_simd::{
     Bytes, Level, Select, Simd, SimdBase, SimdFloat, SimdFrom, SimdInt, SimdMask, dispatch, f32x8,
@@ -219,7 +225,7 @@ unsafe impl<I: Layout, R: Layout> Evaluate<I, R> for Evaluator<I, R> {
                 Instr::F32Sub(lhs, rhs) => (v_f32(lhs).algebraic_sub(v_f32(rhs))).into(),
                 Instr::F32Mul(lhs, rhs) => (v_f32(lhs).algebraic_mul(v_f32(rhs))).into(),
                 Instr::F32Div(lhs, rhs) => (v_f32(lhs).algebraic_div(v_f32(rhs))).into(),
-                Instr::F32Rem(lhs, rhs) => (v_f32(lhs).rem_euclid(v_f32(rhs))).into(),
+                Instr::F32PosMod(lhs, rhs) => (v_f32(lhs).rem_euclid(v_f32(rhs))).into(),
                 Instr::F32Min(lhs, rhs) => (v_f32(lhs).min(v_f32(rhs))).into(),
                 Instr::F32Max(lhs, rhs) => (v_f32(lhs).max(v_f32(rhs))).into(),
                 Instr::F32Powf(lhs, rhs) => (v_f32(lhs).powf(v_f32(rhs))).into(),
@@ -328,32 +334,26 @@ unsafe impl<I: Layout<8>, R: Layout<8>> Evaluate<I, R, 8> for Evaluator<I, R, 8>
 
                     Instr::F32Neg(src) => (-v_f32(src)).into(),
                     Instr::F32Abs(src) => (v_f32(src).abs()).into(),
-                    Instr::F32Sign(src) => {
-                        let bits: u32x8<S> = v_f32(src).bitcast();
-                        let sign = bits & (1u32 << 31);
-                        (sign | 1f32.to_bits()).bitcast::<f32x8<S>>().into()
-                    }
+                    Instr::F32Sign(src) => f32x8::splat(simd, 1.0).copysign(v_f32(src)).into(),
                     Instr::F32Floor(src) => (v_f32(src).floor()).into(),
                     Instr::F32Add(lhs, rhs) => (v_f32(lhs) + v_f32(rhs)).into(),
                     Instr::F32Sub(lhs, rhs) => (v_f32(lhs) - v_f32(rhs)).into(),
                     Instr::F32Mul(lhs, rhs) => (v_f32(lhs) * v_f32(rhs)).into(),
                     Instr::F32Div(lhs, rhs) => (v_f32(lhs) / v_f32(rhs)).into(),
-                    Instr::F32Rem(lhs, rhs) => {
-                        todo!();
-                    }
+                    Instr::F32PosMod(lhs, rhs) => f32_pos_rem_fast_s(v_f32(lhs), v_f32(rhs)).into(),
                     Instr::F32Min(lhs, rhs) => (v_f32(lhs).min(v_f32(rhs))).into(),
                     Instr::F32Max(lhs, rhs) => (v_f32(lhs).max(v_f32(rhs))).into(),
-                    Instr::F32Powf(lhs, rhs) => {
-                        todo!();
+                    Instr::F32Powf(lhs, rhs) => f32_powf_s(v_f32(lhs), v_f32(rhs)).into(),
+                    Instr::F32Powi(lhs, rhs) => {
+                        f32_powi_slow_s(v_f32(lhs), buf[rhs.index()].0[0] as i32).into()
                     }
-                    Instr::F32Powi(lhs, rhs) => todo!(),
-                    Instr::F32Exp(src) => todo!(),
-                    Instr::F32Ln(src) => todo!(),
-                    Instr::F32Lg(src) => todo!(),
-                    Instr::F32Sin(src) => todo!(),
-                    Instr::F32Cos(src) => todo!(),
-                    Instr::F32Tan(src) => todo!(),
-                    Instr::F32Cot(src) => todo!(),
+                    Instr::F32Exp(src) => f32_exp_s(v_f32(src)).into(),
+                    Instr::F32Ln(src) => f32_logn_s(v_f32(src)).into(),
+                    Instr::F32Lg(src) => f32_log10_s(v_f32(src)).into(),
+                    Instr::F32Sin(src) => f32_sin_s(v_f32(src)).into(),
+                    Instr::F32Cos(src) => f32_cos_s(v_f32(src)).into(),
+                    Instr::F32Tan(src) => f32_tan_s(v_f32(src)).into(),
+                    Instr::F32Cot(src) => f32_cot_s(v_f32(src)).into(),
 
                     Instr::F32Eq(lhs, rhs) => v_f32(lhs).simd_eq(v_f32(rhs)).into(),
                     Instr::F32Ne(lhs, rhs) => v_f32(lhs).simd_ne(v_f32(rhs)).into(),

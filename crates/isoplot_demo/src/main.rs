@@ -19,10 +19,11 @@ use crate::{
     plot::{Plot, PlotPlugin},
 };
 
-//const DEFAULT_EQUATION: &str = "max(x^2 + y^2 - z^3 - 8.0, y - (x^2 + z^2))";
-const DEFAULT_EQUATION: &str = "max(x*x + y*y - z*z - 8.0, y - 1 / (x*x + z*z))";
-//const DEFAULT_EQUATION: &str = "y - sin(x^2 + z^2)";
+const DEFAULT_EQUATION: &str = "max(x^2 + y^2 - z^3 - 8.0, y - (x^2 + z^2))";
+//const DEFAULT_EQUATION: &str = "max(x*x + y*y - z*z - 8.0, y - 1 / (x*x + z*z))";
+//const DEFAULT_EQUATION: &str = "y - ln(x^2 + z^2)";
 //const DEFAULT_EQUATION: &str = "y - sin(ln(abs(cos(x^2 - z^2)) + 1))";
+//const DEFAULT_EQUATION: &str = "y - exp(x*x + z*z)";
 
 #[derive(Resource)]
 struct ActivePlot {

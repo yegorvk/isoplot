@@ -1,6 +1,7 @@
 mod backend;
 mod kernel;
 mod layout;
+mod math;
 
 pub use kernel::{Evaluate, Kernel};
 pub use layout::{Layout, Tile};

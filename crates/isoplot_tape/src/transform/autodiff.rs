@@ -332,7 +332,7 @@ impl<'a, const N: usize> Translator<'a, N> {
                 })
                 .into()
             }
-            Instr::F32Rem(lhs, rhs) => NewDualId::new(
+            Instr::F32PosMod(lhs, rhs) => NewDualId::new(
                 self.b.f32_rem(self.v_f32(lhs).value, self.v_f32(rhs).value),
                 [self.b.f32_const(1.0); N],
             )

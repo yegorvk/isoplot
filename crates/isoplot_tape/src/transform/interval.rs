@@ -543,7 +543,7 @@ impl<'a> Translator<'a> {
                 (result.into(), self.b.or(has_discont, inherits_poison))
             }
             // Implement properly?
-            Instr::F32Rem(lhs, rhs) => (
+            Instr::F32PosMod(lhs, rhs) => (
                 NewIntervalId::new(self.b.f32_const(0.0), self.v_f32(rhs).max).into(),
                 self.b.or(self.is_poison(lhs), self.is_poison(rhs)),
             ),

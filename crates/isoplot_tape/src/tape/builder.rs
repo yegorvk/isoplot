@@ -251,7 +251,7 @@ impl TapeBuilder {
     }
 
     pub fn f32_rem(&mut self, lhs: NewValueId<f32>, rhs: NewValueId<f32>) -> NewValueId<f32> {
-        self.emit(Instr::F32Rem(lhs.commit(), rhs.commit()))
+        self.emit(Instr::F32PosMod(lhs.commit(), rhs.commit()))
     }
 
     pub fn f32_min(&mut self, lhs: NewValueId<f32>, rhs: NewValueId<f32>) -> NewValueId<f32> {
