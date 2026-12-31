@@ -11,11 +11,11 @@ impl BMask8 {
     #[inline]
     pub(crate) fn from_fn<F>(mut f: F) -> Self
     where
-        F: FnMut(u8) -> bool,
+        F: FnMut(usize) -> bool,
     {
         let mut mask = 0u8;
 
-        for i in 0..8u8 {
+        for i in 0..8usize {
             mask |= (f(i) as u8) << i;
         }
 

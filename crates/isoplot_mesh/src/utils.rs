@@ -146,51 +146,69 @@ where
     unsafe { Vec::from_raw_parts(ptr.cast::<U>(), len, cap) }
 }
 
-pub(crate) fn filter_branchless_into_vec<T: Copy, F>(values: &[T], out: &mut Vec<T>, f: F) -> usize
+#[inline]
+pub(crate) fn filter_branchless_into_vec<T: Copy, F>(
+    values: &[T],
+    out: &mut Vec<T>,
+    mut f: F,
+) -> usize
 where
     F: FnMut(T) -> bool,
 {
-    filter_map_branchless_into_vec(values, out, |elem| elem, f)
+    filter_map_index_branchless_into_vec(
+        values.iter().copied(),
+        out,
+        None,
+        |_, elem| elem,
+        |_, elem| f(elem),
+    )
 }
 
-fn filter_map_branchless_into_vec<T: Copy, U: Copy, F, P>(
-    values: &[T],
+#[inline]
+pub(crate) fn filter_map_index_branchless_into_vec<T: Copy, U: Copy, I, F, P>(
+    values: I,
     out: &mut Vec<U>,
+    max_select: Option<usize>,
     mut map_f: F,
     mut pred_f: P,
 ) -> usize
 where
-    F: FnMut(T) -> U,
-    P: FnMut(T) -> bool,
+    I: IntoIterator<Item = T>,
+    F: FnMut(usize, T) -> U,
+    P: FnMut(usize, T) -> bool,
 {
-    let num_selected: usize = values.iter().map(|elem| pred_f(*elem) as usize).sum();
+    let old_len = out.len();
 
-    if num_selected == 0 {
-        return 0;
-    }
+    let mut num_selected = 0usize;
+    let mut spare_cap = out.capacity() - old_len;
 
-    out.reserve(num_selected);
-    let mut ptr = unsafe { out.as_mut_ptr().add(out.len()) };
+    let mut ptr = { unsafe { out.as_mut_ptr().add(old_len) } };
 
-    let mut remaining = num_selected;
-
-    for elem in values.iter().copied() {
-        if remaining == 0 {
+    for elem in values.into_iter() {
+        if let Some(limit) = max_select
+            && num_selected == limit
+        {
             break;
         }
 
+        if num_selected == spare_cap {
+            // Trigger a relocation if necessary.
+            // We do not want to hardcode the growth behavior.
+            out.reserve(spare_cap + 1);
+            spare_cap = out.capacity() - old_len;
+            ptr = unsafe { out.as_mut_ptr().add(old_len + num_selected) };
+        }
+
         unsafe {
-            ptr.write(map_f(elem));
-            let delta = pred_f(elem) as usize;
-            remaining -= delta;
+            ptr.write(map_f(num_selected, elem));
+            let delta = pred_f(num_selected, elem) as usize;
             ptr = ptr.add(delta);
+            num_selected += delta;
         }
     }
 
-    assert_eq!(remaining, 0);
-
     unsafe {
-        out.set_len(out.len() + num_selected);
+        out.set_len(old_len + num_selected);
     }
 
     num_selected

@@ -11,8 +11,8 @@ use bevy::{
 };
 
 use isoplot_mesh::{
-    BorrowChunk, Chunk, EdgeKind, EdgeSeamKey, Extractor, FaceKind, FaceSeamKey, NormalField,
-    Offset, SeparateNormals, WindingOrder,
+    BorrowChunk, Chunk, EdgeKind, EdgeSeamKey, Extractor, FaceKind, FaceSeamKey, Offset,
+    ScalarField, SeparateNormals, WindingOrder,
 };
 
 const WIREFRAME_OFFSET: f32 = 1e-3;
@@ -40,11 +40,11 @@ impl Plugin for PlotPlugin {
 }
 
 pub trait PlotSource {
-    fn field<'a>(&'a self) -> impl NormalField + 'a;
+    fn field<'a>(&'a self) -> impl ScalarField + 'a;
 }
 
-impl<T: NormalField> PlotSource for T {
-    fn field(&self) -> impl NormalField {
+impl<T: ScalarField> PlotSource for T {
+    fn field(&self) -> impl ScalarField {
         self
     }
 }
@@ -129,7 +129,7 @@ impl<F> ChunkExtractor<F> {
         move |_, offset| self.world.get(anchor + offset_to_ivec3(offset))
     }
 
-    fn try_extract_face_seam<S: NormalField>(
+    fn try_extract_face_seam<S: ScalarField>(
         &self,
         source: &S,
         kind: FaceKind,
@@ -158,7 +158,7 @@ impl<F> ChunkExtractor<F> {
         }
     }
 
-    fn try_extract_edge_seam<S: NormalField>(
+    fn try_extract_edge_seam<S: ScalarField>(
         &self,
         source: &S,
         kind: EdgeKind,

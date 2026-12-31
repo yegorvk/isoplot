@@ -1,6 +1,11 @@
-use std::{
-    array, cell::RefCell, iter, marker::PhantomData, mem::MaybeUninit, ops::DerefMut, sync::Arc,
+use std::{cell::RefCell, iter, marker::PhantomData, mem::MaybeUninit, ops::DerefMut, sync::Arc};
+
+use fearless_simd::{
+    Bytes, Level, Select, Simd, SimdBase, SimdFloat, SimdFrom, SimdInt, SimdMask, dispatch, f32x8,
+    i32x8, mask32x8, u32x8,
 };
+use fearless_simd_macros::simd;
+use isoplot_tape::{Instr, Schema, Tape, ValueId, ValueType};
 
 use crate::{
     kernel::{Evaluate, Kernel},
@@ -10,12 +15,6 @@ use crate::{
         f32_powi_slow_s, f32_sin_s, f32_tan_s,
     },
 };
-use fearless_simd::{
-    Bytes, Level, Select, Simd, SimdBase, SimdFloat, SimdFrom, SimdInt, SimdMask, dispatch, f32x8,
-    i32x8, mask32x8, u32x8,
-};
-use fearless_simd_macros::simd;
-use isoplot_tape::{Instr, Schema, Tape, ValueId, ValueType};
 
 #[derive(Copy, Clone)]
 #[repr(transparent)]
@@ -135,9 +134,9 @@ impl<const TILE_LEN: usize, I: Layout<TILE_LEN>, R: Layout<TILE_LEN>> Clone
 }
 
 impl<const TILE_LEN: usize, I: Layout<TILE_LEN>, R: Layout<TILE_LEN>> Fallback<I, R, TILE_LEN> {
-    pub fn new(tape: Tape<I::Schema, R::Schema>) -> Self {
+    pub fn new(tape: &Tape<I::Schema, R::Schema>) -> Self {
         Self {
-            tape: Arc::new(tape),
+            tape: Arc::new(tape.clone()),
             _marker: PhantomData,
         }
     }
@@ -418,7 +417,7 @@ mod tests {
         let (x, y) = (1.75f32, -0.5f32);
         let expected = (-((x + y) * x - y) / y).abs().min(x).max(y) + 0.5;
         assert_eq!(
-            Fallback::<[f32; 2], f32>::new(tape)
+            Fallback::<[f32; 2], f32>::new(&tape)
                 .evaluator()
                 .evaluate::<_, f32>([x, y]),
             expected
@@ -457,7 +456,7 @@ mod tests {
             + x.powf(y);
 
         assert_eq!(
-            Fallback::<[f32; 2], f32>::new(tape)
+            Fallback::<[f32; 2], f32>::new(&tape)
                 .evaluator()
                 .evaluate::<_, f32>([x, y]),
             expected
@@ -481,7 +480,7 @@ mod tests {
 
         let x = 1.5f32;
         assert_eq!(
-            Fallback::<f32, f32>::new(tape)
+            Fallback::<f32, f32>::new(&tape)
                 .evaluator()
                 .evaluate::<_, f32>(x),
             6.0 + x.powi(3)
@@ -497,7 +496,7 @@ mod tests {
 
         let tape: Tape<_, Slot<f32>> = Tape::new(b.build().unwrap()).unwrap();
 
-        let kernel = Fallback::<[f32; 2], f32>::new(tape);
+        let kernel = Fallback::<[f32; 2], f32>::new(&tape);
         let evaluator = kernel.evaluator();
 
         assert_eq!(evaluator.evaluate::<_, f32>([3.0, -2.0]), -1.5);
@@ -513,7 +512,7 @@ mod tests {
 
         let tape: Tape<_, Slot<f32>> = Tape::new(b.build().unwrap()).unwrap();
 
-        let kernel = Fallback::<f32, f32>::new(tape);
+        let kernel = Fallback::<f32, f32>::new(&tape);
         let evaluator = kernel.evaluator();
 
         assert_eq!(evaluator.evaluate::<_, f32>(-3.5), -1.0);
@@ -536,7 +535,7 @@ mod tests {
 
         let tape: Tape<_, Slot<f32>> = Tape::new(b.build().unwrap()).unwrap();
 
-        let kernel = Fallback::<[f32; 2], f32>::new(tape);
+        let kernel = Fallback::<[f32; 2], f32>::new(&tape);
         let evaluator = kernel.evaluator();
 
         assert_eq!(evaluator.evaluate::<_, f32>([1.0, 2.0]), 1.0);
@@ -566,7 +565,7 @@ mod tests {
 
         let tape: Tape<_, Slot<f32>> = Tape::new(b.build().unwrap()).unwrap();
         assert_eq!(
-            Fallback::<f32, f32>::new(tape)
+            Fallback::<f32, f32>::new(&tape)
                 .evaluator()
                 .evaluate::<_, f32>(0.5),
             4.5
@@ -586,7 +585,7 @@ mod tests {
 
         let (x, y) = (1.5f32, 2.25f32);
         assert_eq!(
-            Fallback::<[f32; 2], [f32; 3]>::new(tape)
+            Fallback::<[f32; 2], [f32; 3]>::new(&tape)
                 .evaluator()
                 .evaluate::<_, [f32; 3]>([x, y]),
             [x + y, x * y, x - y]

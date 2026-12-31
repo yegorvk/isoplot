@@ -15,15 +15,13 @@ use bevy::{
 
 use crate::{
     controls::{CameraControls, CameraControlsPlugin},
-    equation::{Equation, FallbackBackend, render_diagnostics},
+    equation::{CraneliftBackend, Equation, FallbackBackend, render_diagnostics},
     plot::{Plot, PlotPlugin},
 };
 
-const DEFAULT_EQUATION: &str = "max(x^2 + y^2 - z^3 - 8.0, y - (x^2 + z^2))";
-//const DEFAULT_EQUATION: &str = "max(x*x + y*y - z*z - 8.0, y - 1 / (x*x + z*z))";
-//const DEFAULT_EQUATION: &str = "y - ln(x^2 + z^2)";
-//const DEFAULT_EQUATION: &str = "y - sin(ln(abs(cos(x^2 - z^2)) + 1))";
-//const DEFAULT_EQUATION: &str = "y - exp(x*x + z*z)";
+//const DEFAULT_EQUATION: &str = "max(x^2 + y^2 - z^3 - 8.0, y - (x^2 + z^2))";
+const DEFAULT_EQUATION: &str = "y - sin(ln(abs(cos(x^2 - z^2)) + 1))";
+//const DEFAULT_EQUATION: &str = "y - ln(x^2 - z^3)";
 
 #[derive(Resource)]
 struct ActivePlot {
@@ -64,7 +62,7 @@ fn setup(mut commands: Commands, mut materials: ResMut<Assets<StandardMaterial>>
         ..default()
     });
 
-    let plot = create_plot(Equation::compile(DEFAULT_EQUATION).unwrap());
+    let plot = create_plot(&Equation::compile(DEFAULT_EQUATION).unwrap());
     let entity = spawn_plot(&mut commands, plot, simple_material.clone());
 
     commands.insert_resource(ActivePlot {
@@ -177,17 +175,14 @@ fn submit_equation(
     commands.entity(active.entity).despawn();
     active.entity = spawn_plot(
         &mut commands,
-        create_plot(equation),
+        create_plot(&equation),
         active.material.clone(),
     );
 }
 
-fn create_plot(equation: Equation) -> Plot {
-    Plot::new(
-        equation.simd_source::<FallbackBackend<8>, FallbackBackend>(),
-        4,
-        6,
-    )
+fn create_plot(equation: &Equation) -> Plot {
+    Plot::new(equation.source::<FallbackBackend>(), 4, 6)
+    //Plot::new(equation.source::<CraneliftBackend>(), 4, 6)
 }
 
 fn toggle_focus(

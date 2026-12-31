@@ -3,13 +3,52 @@ use std::array;
 
 use crate::simd::{BMask8, WriteBuf, WriteBufExt};
 
-/// A scalar field source for isosurface extraction
+#[derive(Copy, Clone, Eq, PartialEq, Debug)]
+pub enum RegionType {
+    Empty,
+    Cont,
+    Discont,
+}
+
+#[derive(Copy, Clone, Debug)]
+pub struct RegionTypeB {
+    pub empty_mask: BMask8,
+    pub cont_mask: BMask8,
+}
+
+/// Describes an arbitrary scalar field.
 pub trait ScalarField {
     /// Samples the scalar field at the specified point.
     fn sample(&self, point: Vec3<f32>) -> f32;
 
+    /// Samples the scalar field normal at the specified point.
+    fn sample_normal(&self, point: Vec3<f32>) -> Vec3<f32>;
+
+    /// Returns whether the interval `[start, end]` might contain discontinuities.
     #[inline]
-    fn sample_s<'out, B>(&self, offset: Vec3<f32>, points: &[Vec3<[f32; 8]>], out: B)
+    fn contains_discont(&self, start: Vec3<f32>, end: Vec3<f32>) -> bool {
+        _ = (start, end);
+        false
+    }
+
+    /// Returns `true` *only if* the given region is flat.
+    ///
+    /// A region is considered flat when it does not need to be further
+    /// subdivided. That is, it is always allowed to return `false`.
+    #[inline]
+    fn is_flat(&self, min: Vec3<f32>, size: f32) -> bool {
+        _ = (min, size);
+        false
+    }
+
+    #[inline]
+    fn classify_region(&self, min: Vec3<f32>, size: f32) -> RegionType {
+        _ = (min, size);
+        RegionType::Discont
+    }
+
+    #[inline]
+    fn sample_batch<'out, B>(&self, offset: Vec3<f32>, points: &[Vec3<[f32; 8]>], out: B)
     where
         B: WriteBuf<'out, Item = [f32; 8]>,
     {
@@ -23,15 +62,52 @@ pub trait ScalarField {
         });
     }
 
-    /// Returns `false` if the image of the interval `[start, end]` does *not* intersect the isosurface.
     #[inline]
-    fn may_contain_intersection(&self, start: Vec3<f32>, end: Vec3<f32>) -> bool {
-        _ = (start, end);
-        false
+    fn classify_region_batch<'out, B>(
+        &self,
+        offset: Vec3<f32>,
+        min_size: &[(Vec3<[f32; 8]>, [f32; 8])],
+        out: B,
+    ) where
+        B: WriteBuf<'out, Item = RegionTypeB>,
+    {
+        out.write_all_with(|out| {
+            out.write_from_iter(min_size.iter().map(|(p, s)| {
+                let ty: [_; 8] = array::from_fn(|i| {
+                    let p = offset + Vec3::new(p.x[i], p.y[i], p.z[i]);
+                    self.classify_region(p, s[i])
+                });
+
+                RegionTypeB {
+                    empty_mask: BMask8::from_fn(|i| ty[i] == RegionType::Empty),
+                    cont_mask: BMask8::from_fn(|i| ty[i] == RegionType::Cont),
+                }
+            }));
+        });
     }
 
     #[inline]
-    fn may_contain_intersection_s<'out, B>(
+    fn is_flat_batch<'out, B>(
+        &self,
+        offset: Vec3<f32>,
+        min_size: &[(Vec3<[f32; 8]>, [f32; 8])],
+        out: B,
+    ) where
+        B: WriteBuf<'out, Item = BMask8>,
+    {
+        out.write_all_with(|out| {
+            out.write_from_iter(min_size.iter().map(|(p, s)| {
+                BMask8::from_fn(|i| {
+                    let i = i as usize;
+                    let p = offset + Vec3::new(p.x[i], p.y[i], p.z[i]);
+                    self.is_flat(p, s[i])
+                })
+            }));
+        });
+    }
+
+    #[inline]
+    fn contains_discont_batch<'out, B>(
         &self,
         offset: Vec3<f32>,
         endpoints: &[[Vec3<[f32; 8]>; 2]],
@@ -48,60 +124,7 @@ pub trait ScalarField {
                         offset + Vec3::new(endpoints[j].x[i], endpoints[j].y[i], endpoints[j].z[i])
                     });
 
-                    self.may_contain_intersection(a, b)
-                })
-            }));
-        });
-    }
-
-    /// Returns `true` *only if* the given region is empty.
-    #[inline]
-    fn is_empty(&self, min: Vec3<f32>, size: f32) -> bool {
-        _ = (min, size);
-        false
-    }
-
-    #[inline]
-    fn is_empty_s<'out, B>(
-        &self,
-        offset: Vec3<f32>,
-        min_size: &[(Vec3<[f32; 8]>, [f32; 8])],
-        out: B,
-    ) where
-        B: WriteBuf<'out, Item = BMask8>,
-    {
-        out.write_all_with(|out| {
-            out.write_from_iter(min_size.iter().map(|(p, s)| {
-                BMask8::from_fn(|i| {
-                    let i = i as usize;
-                    let p = offset + Vec3::new(p.x[i], p.y[i], p.z[i]);
-                    self.is_empty(p, s[i])
-                })
-            }));
-        });
-    }
-
-    /// Returns `true` *only if* the given region is flat.
-    ///
-    /// A region is considered flat when it does not need to be further
-    /// subdivided. Consequently, it is always allowed to return `false`.
-    #[inline]
-    fn is_flat(&self, min: Vec3<f32>, size: f32) -> bool {
-        _ = (min, size);
-        false
-    }
-
-    #[inline]
-    fn is_flat_s<'out, B>(&self, offset: Vec3<f32>, min_size: &[(Vec3<[f32; 8]>, [f32; 8])], out: B)
-    where
-        B: WriteBuf<'out, Item = BMask8>,
-    {
-        out.write_all_with(|out| {
-            out.write_from_iter(min_size.iter().map(|(p, s)| {
-                BMask8::from_fn(|i| {
-                    let i = i as usize;
-                    let p = offset + Vec3::new(p.x[i], p.y[i], p.z[i]);
-                    self.is_flat(p, s[i])
+                    self.contains_discont(a, b)
                 })
             }));
         });
@@ -126,13 +149,13 @@ impl<S: ?Sized + ScalarField> ScalarField for &S {
     }
 
     #[inline]
-    fn may_contain_intersection(&self, start: Vec3<f32>, end: Vec3<f32>) -> bool {
-        <S as ScalarField>::may_contain_intersection(self, start, end)
+    fn sample_normal(&self, point: Vec3<f32>) -> Vec3<f32> {
+        <S as ScalarField>::sample_normal(self, point)
     }
 
     #[inline]
-    fn is_empty(&self, min: Vec3<f32>, size: f32) -> bool {
-        <S as ScalarField>::is_empty(self, min, size)
+    fn classify_region(&self, min: Vec3<f32>, size: f32) -> RegionType {
+        <S as ScalarField>::classify_region(*self, min, size)
     }
 
     #[inline]
@@ -140,28 +163,33 @@ impl<S: ?Sized + ScalarField> ScalarField for &S {
         <S as ScalarField>::is_flat(self, min, size)
     }
 
+    #[inline]
+    fn contains_discont(&self, start: Vec3<f32>, end: Vec3<f32>) -> bool {
+        <S as ScalarField>::contains_discont(self, start, end)
+    }
+
     #[inline(always)]
-    fn sample_s<'out, B>(&self, offset: Vec3<f32>, points: &[Vec3<[f32; 8]>], out: B)
+    fn sample_batch<'out, B>(&self, offset: Vec3<f32>, points: &[Vec3<[f32; 8]>], out: B)
     where
         B: WriteBuf<'out, Item = [f32; 8]>,
     {
-        <S as ScalarField>::sample_s(self, offset, points, out)
+        <S as ScalarField>::sample_batch(self, offset, points, out)
     }
 
     #[inline(always)]
-    fn may_contain_intersection_s<'out, B>(
+    fn classify_region_batch<'out, B>(
         &self,
         offset: Vec3<f32>,
-        endpoints: &[[Vec3<[f32; 8]>; 2]],
+        min_size: &[(Vec3<[f32; 8]>, [f32; 8])],
         out: B,
     ) where
-        B: WriteBuf<'out, Item = BMask8>,
+        B: WriteBuf<'out, Item = RegionTypeB>,
     {
-        <S as ScalarField>::may_contain_intersection_s(self, offset, endpoints, out);
+        <S as ScalarField>::classify_region_batch(*self, offset, min_size, out);
     }
 
     #[inline(always)]
-    fn is_empty_s<'out, B>(
+    fn is_flat_batch<'out, B>(
         &self,
         offset: Vec3<f32>,
         min_size: &[(Vec3<[f32; 8]>, [f32; 8])],
@@ -169,28 +197,19 @@ impl<S: ?Sized + ScalarField> ScalarField for &S {
     ) where
         B: WriteBuf<'out, Item = BMask8>,
     {
-        <S as ScalarField>::is_empty_s(self, offset, min_size, out);
+        <S as ScalarField>::is_flat_batch(self, offset, min_size, out);
     }
 
     #[inline(always)]
-    fn is_flat_s<'out, B>(&self, offset: Vec3<f32>, min_size: &[(Vec3<[f32; 8]>, [f32; 8])], out: B)
-    where
+    fn contains_discont_batch<'out, B>(
+        &self,
+        offset: Vec3<f32>,
+        endpoints: &[[Vec3<[f32; 8]>; 2]],
+        out: B,
+    ) where
         B: WriteBuf<'out, Item = BMask8>,
     {
-        <S as ScalarField>::is_flat_s(self, offset, min_size, out);
-    }
-}
-
-/// A scalar field source with normals
-pub trait NormalField: ScalarField {
-    /// Samples the scalar field normal at the specified point.
-    fn sample_normal(&self, point: Vec3<f32>) -> Vec3<f32>;
-}
-
-impl<S: ?Sized + NormalField> NormalField for &S {
-    #[inline]
-    fn sample_normal(&self, point: Vec3<f32>) -> Vec3<f32> {
-        <S as NormalField>::sample_normal(self, point)
+        <S as ScalarField>::contains_discont_batch(self, offset, endpoints, out);
     }
 }
 
@@ -212,14 +231,13 @@ impl<S: ScalarField> ScalarField for Translate<S> {
     }
 
     #[inline]
-    fn may_contain_intersection(&self, start: Vec3<f32>, end: Vec3<f32>) -> bool {
-        self.field
-            .may_contain_intersection(start + self.offset, end + self.offset)
+    fn sample_normal(&self, point: Vec3<f32>) -> Vec3<f32> {
+        self.field.sample_normal(point + self.offset)
     }
 
     #[inline]
-    fn is_empty(&self, min: Vec3<f32>, size: f32) -> bool {
-        self.field.is_empty(min + self.offset, size)
+    fn classify_region(&self, min: Vec3<f32>, size: f32) -> RegionType {
+        self.field.classify_region(min + self.offset, size)
     }
 
     #[inline]
@@ -227,16 +245,48 @@ impl<S: ScalarField> ScalarField for Translate<S> {
         self.field.is_flat(min + self.offset, size)
     }
 
-    #[inline(always)]
-    fn sample_s<'out, B>(&self, offset: Vec3<f32>, points: &[Vec3<[f32; 8]>], out: B)
-    where
-        B: WriteBuf<'out, Item = [f32; 8]>,
-    {
-        self.field.sample_s(offset + self.offset, points, out);
+    #[inline]
+    fn contains_discont(&self, start: Vec3<f32>, end: Vec3<f32>) -> bool {
+        self.field
+            .contains_discont(start + self.offset, end + self.offset)
     }
 
     #[inline(always)]
-    fn may_contain_intersection_s<'out, B>(
+    fn sample_batch<'out, B>(&self, offset: Vec3<f32>, points: &[Vec3<[f32; 8]>], out: B)
+    where
+        B: WriteBuf<'out, Item = [f32; 8]>,
+    {
+        self.field.sample_batch(offset + self.offset, points, out);
+    }
+
+    #[inline(always)]
+    fn classify_region_batch<'out, B>(
+        &self,
+        offset: Vec3<f32>,
+        min_size: &[(Vec3<[f32; 8]>, [f32; 8])],
+        out: B,
+    ) where
+        B: WriteBuf<'out, Item = RegionTypeB>,
+    {
+        self.field
+            .classify_region_batch(offset + self.offset, min_size, out);
+    }
+
+    #[inline(always)]
+    fn is_flat_batch<'out, B>(
+        &self,
+        offset: Vec3<f32>,
+        min_size: &[(Vec3<[f32; 8]>, [f32; 8])],
+        out: B,
+    ) where
+        B: WriteBuf<'out, Item = BMask8>,
+    {
+        self.field
+            .is_flat_batch(offset + self.offset, min_size, out)
+    }
+
+    #[inline(always)]
+    fn contains_discont_batch<'out, B>(
         &self,
         offset: Vec3<f32>,
         endpoints: &[[Vec3<[f32; 8]>; 2]],
@@ -245,33 +295,6 @@ impl<S: ScalarField> ScalarField for Translate<S> {
         B: WriteBuf<'out, Item = BMask8>,
     {
         self.field
-            .may_contain_intersection_s(offset + self.offset, endpoints, out)
-    }
-
-    #[inline(always)]
-    fn is_empty_s<'out, B>(
-        &self,
-        offset: Vec3<f32>,
-        min_size: &[(Vec3<[f32; 8]>, [f32; 8])],
-        out: B,
-    ) where
-        B: WriteBuf<'out, Item = BMask8>,
-    {
-        self.field.is_empty_s(offset + self.offset, min_size, out);
-    }
-
-    #[inline(always)]
-    fn is_flat_s<'out, B>(&self, offset: Vec3<f32>, min_size: &[(Vec3<[f32; 8]>, [f32; 8])], out: B)
-    where
-        B: WriteBuf<'out, Item = BMask8>,
-    {
-        self.field.is_flat_s(offset + self.offset, min_size, out)
-    }
-}
-
-impl<S: NormalField> NormalField for Translate<S> {
-    #[inline]
-    fn sample_normal(&self, point: Vec3<f32>) -> Vec3<f32> {
-        self.field.sample_normal(point + self.offset)
+            .contains_discont_batch(offset + self.offset, endpoints, out)
     }
 }

@@ -10,7 +10,7 @@ use crate::{
     },
     lattice::{BEdgeIndex, Edge, EdgeKey, EdgeKind, Face, FaceKey, FaceKind, Offset},
     mesh::{PopulateMesh, Vertex},
-    source::{NormalField, ScalarField, Translate},
+    source::{ScalarField, Translate},
 };
 
 pub use chunk::Chunk;
@@ -53,7 +53,7 @@ impl<S: ScalarField> Extractor<Translate<S>> {
 
 impl<S> Extractor<S>
 where
-    S: NormalField,
+    S: ScalarField,
 {
     pub fn extract_chunk<P>(&self, mut sink: P) -> Result<Chunk, ExtractError>
     where
@@ -176,14 +176,14 @@ struct MassParticle<S> {
     field: S,
 }
 
-impl<S: NormalField> PlaceFeature for MassParticle<S> {
+impl<S: ScalarField> PlaceFeature for MassParticle<S> {
     #[inline]
     fn place_feature(&mut self, cell: Cell) -> Vec3<f32> {
         place_feature(&self.field, cell)
     }
 }
 
-fn place_feature<S: NormalField>(field: S, cell: Cell) -> Vec3<f32> {
+fn place_feature<S: ScalarField>(field: S, cell: Cell) -> Vec3<f32> {
     const ITERS: usize = 8;
 
     let (min_corner, size) = cell.vol.min_point_size();

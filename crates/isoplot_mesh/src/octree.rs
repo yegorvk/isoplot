@@ -2,13 +2,14 @@ use bilge::prelude::*;
 use derive_where::derive_where;
 use fearless_simd::{Level, Simd, dispatch};
 use fearless_simd_macros::simd;
-use std::{hint::select_unpredictable, iter, marker::PhantomData, mem, ops::Index};
+use std::{array, hint::select_unpredictable, iter, marker::PhantomData, mem, ops::Index};
 
 use crate::{
     quant::Quant,
     simd::{BMask8, VecExt, WriteBuf, WriteBufExt},
     utils::{
-        filter_branchless_into_vec, map_vec_in_place, transmute_empty_vec, traverse_ping_pong,
+        filter_branchless_into_vec, filter_map_index_branchless_into_vec, map_vec_in_place,
+        transmute_empty_vec, traverse_ping_pong,
     },
 };
 
@@ -23,49 +24,64 @@ pub(crate) const MAX_LEVELS: u8 = 10;
 /// The levels are numbered starting from zero.
 pub(crate) const MAX_LEVEL: u8 = MAX_LEVELS - 1;
 
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub(crate) enum NodeType {
+    Branch,
+    MaybeLeaf,
+    Empty,
+}
+
+#[derive(Copy, Clone, Debug)]
+pub(crate) struct NodeTypeB {
+    pub(crate) maybe_leaf_mask: BMask8,
+    pub(crate) empty_mask: BMask8,
+}
+
 pub(crate) trait OctreeSource<T: Copy> {
-    /// Returns `true` if the specified node is empty.
-    fn is_empty(&mut self, tag: Quant) -> bool;
+    /// Returns whether the given node is empty or should be further subdivided.
+    fn classify(&mut self, tag: Quant) -> NodeType;
 
-    #[inline]
-    fn is_child_empty_mask(&mut self, tag: Quant) -> BMask8 {
-        BMask8::from_fn(|i| self.is_empty(tag.child(ChildIndex::new(i)).unwrap()))
-    }
-
-    /// Returns `true` if the specified node is a leaf.
+    /// Returns whether the given node is a leaf.
+    ///
+    /// The implementations are allowed to assume that `classify(tag)`
+    /// would have returned `MaybeLeaf`.
     fn is_leaf(&mut self, tag: Quant) -> bool;
 
     /// Returns the leaf payload associated with the specified tag.
     fn place_leaf(&mut self, tag: Quant) -> T;
 
-    fn is_child_empty_mask_s<'out, S: Simd, B>(&mut self, simd: S, parent: &[Quant], out: B)
+    #[inline]
+    fn classify_s<'out, S: Simd, B>(&mut self, simd: S, tags: &[[Quant; 8]], out: B)
     where
-        B: WriteBuf<'out, Item = BMask8>,
+        B: WriteBuf<'out, Item = NodeTypeB>,
     {
         _ = simd;
         out.write_all_with(|out| {
-            out.write_from_iter(parent.iter().map(|tag| {
-                BMask8::from_fn(|i| {
-                    let child_index = ChildIndex::new(i as u8);
-                    self.is_empty(tag.child(child_index).unwrap())
-                })
+            out.write_from_iter(tags.iter().map(|tag| {
+                let kinds = tag.map(|tag| self.classify(tag));
+                NodeTypeB {
+                    maybe_leaf_mask: BMask8::from_fn(|i| kinds[i] == NodeType::MaybeLeaf),
+                    empty_mask: BMask8::from_fn(|i| kinds[i] == NodeType::Empty),
+                }
             }));
         });
     }
 
-    fn is_leaf_s<'out, S: Simd, B>(&mut self, simd: S, tag: &[[Quant; 8]], out: B)
+    #[inline]
+    fn is_leaf_s<'out, S: Simd, B>(&mut self, simd: S, tags: &[[Quant; 8]], out: B)
     where
         B: WriteBuf<'out, Item = BMask8>,
     {
         _ = simd;
         out.write_all_with(|out| {
             out.write_from_iter(
-                tag.iter()
-                    .map(|tag| BMask8::from_fn(|i| self.is_leaf(tag[i as usize]))),
+                tags.iter()
+                    .map(|tag| BMask8::from_fn(|i| self.is_leaf(tag[i]))),
             );
         });
     }
 
+    #[inline]
     fn place_leaves_s<'out, S: Simd, B>(&mut self, simd: S, tags: &[Quant], out: B)
     where
         T: 'out,
@@ -100,12 +116,23 @@ impl<T: Payload> InlineOctree<T> {
     where
         I: ?Sized + OctreeSource<T>,
     {
+        let root_tag = Quant::root();
+
+        if matches!(source.classify(root_tag), NodeType::Empty)
+            || (matches!(source.classify(root_tag), NodeType::MaybeLeaf)
+                && source.is_leaf(root_tag))
+        {
+            return Self {
+                nodes: vec![InlineLeaf::new(source.place_leaf(Quant::root())).into()],
+            };
+        }
+
         let level = Level::new();
 
         if !source.should_vectorize() || level.is_fallback() {
             Self::build_scalar(source)
         } else {
-            dispatch!(level, simd => Self::build_s(simd, source))
+            dispatch!(level, simd => Self::build_simd(simd, source))
         }
     }
 
@@ -118,19 +145,20 @@ impl<T: Payload> InlineOctree<T> {
         let mut next_branch_offset = 1u32;
         let mut total_leaves = 0usize;
 
-        let mut temp_branches: Vec<Branch> = vec![];
+        let mut cur_branches: Vec<Branch> = vec![];
+        let mut cur_node_ty = vec![NodeType::Branch];
 
         traverse_ping_pong(
             vec![Quant::root()],
             Some(MAX_LEVEL as usize),
             |_, old_tags, new_tags| {
-                debug_assert!(temp_branches.is_empty());
+                debug_assert!(cur_branches.is_empty());
 
                 let old_node_count = nodes.len();
                 let mut num_leaves = 0usize;
 
                 nodes.extend(old_tags.iter().copied().enumerate().map(|(i, tag)| {
-                    let is_leaf = source.is_leaf(tag);
+                    let is_leaf = cur_node_ty[i] == NodeType::MaybeLeaf && source.is_leaf(tag);
                     num_leaves += is_leaf as usize;
                     InlineNode::new(is_leaf, Branch::new(0, i as u32), InlineLeaf::new(tag))
                 }));
@@ -138,14 +166,23 @@ impl<T: Payload> InlineOctree<T> {
                 let new_nodes = &mut nodes[old_node_count..];
 
                 {
-                    let mut temp = transmute_empty_vec(mem::take(&mut temp_branches));
+                    let mut temp = transmute_empty_vec(mem::take(&mut cur_branches));
                     filter_branchless_into_vec(new_nodes, &mut temp, |node| node.is_branch());
-                    temp_branches = map_vec_in_place(temp, |node| node.as_branch().unwrap());
+                    cur_branches = map_vec_in_place(temp, |node| node.as_branch().unwrap());
                 }
 
-                for branch in temp_branches.drain(..) {
+                cur_node_ty.clear();
+
+                for branch in cur_branches.drain(..) {
                     let index = branch.base_offset() as usize;
-                    let mask = !source.is_child_empty_mask(old_tags[index]);
+                    let parent = old_tags[index];
+
+                    let tys: [_; 8] = array::from_fn(|i| {
+                        let child_tag = parent.child(ChildIndex::new(i as u8)).unwrap();
+                        source.classify(child_tag)
+                    });
+
+                    let mask = BMask8::from_fn(|i| tys[i] != NodeType::Empty);
 
                     new_nodes[index] = Branch::new(mask.0, next_branch_offset).into();
                     next_branch_offset += mask.count_set() as u32;
@@ -153,6 +190,7 @@ impl<T: Payload> InlineOctree<T> {
                     for i in 0..8u8 {
                         if mask.contains(i) {
                             new_tags.push(old_tags[index].child(ChildIndex::new(i)).unwrap());
+                            cur_node_ty.push(tys[i as usize]);
                         }
                     }
                 }
@@ -161,7 +199,7 @@ impl<T: Payload> InlineOctree<T> {
             },
         );
 
-        _ = temp_branches;
+        _ = cur_branches;
         let mut leaf_tags: Vec<Quant> = Vec::with_capacity(total_leaves);
 
         {
@@ -201,94 +239,120 @@ impl<T: Payload> InlineOctree<T> {
     }
 
     #[simd]
-    fn build_s<S: Simd, I>(simd: S, source: &mut I) -> Self
+    fn build_simd<S: Simd, I>(simd: S, source: &mut I) -> Self
     where
         I: ?Sized + OctreeSource<T>,
     {
         let mut nodes: Vec<InlineNode<Quant>> = vec![];
-
-        let mut temp_branches: Vec<Branch> = vec![];
-        let mut temp_masks: Vec<BMask8> = vec![];
-        let mut temp_quants: Vec<Quant> = vec![];
-
         let mut next_branch_offset = 1u32;
+
+        let mut cur_tys: Vec<NodeTypeB> = vec![NodeTypeB {
+            maybe_leaf_mask: BMask8(0),
+            empty_mask: BMask8(!1),
+        }];
+
+        let mut cur_branches: Vec<Branch> = vec![];
+        let mut cur_tags: Vec<[Quant; 8]> = vec![];
+        let mut tmp_masks: Vec<BMask8> = vec![];
+
         let mut total_leaves = 0usize;
 
         traverse_ping_pong(
             vec![Quant::root()],
             Some(MAX_LEVEL as usize),
             |_, old_tags, new_tags| {
-                debug_assert!(
-                    temp_branches.is_empty() && temp_masks.is_empty() && temp_quants.is_empty()
-                );
-
                 let old_node_count = nodes.len();
 
                 nodes.reserve(old_tags.len());
-                let num_leaves = {
-                    let (chunks, tail) = old_tags.as_chunks::<8>();
+                filter_map_index_branchless_into_vec(
+                    cur_tys.iter().flat_map(|ty| (0..8u8).map(|j| (*ty, j))),
+                    &mut nodes,
+                    Some(old_tags.len()),
+                    |k, (ty, j)| {
+                        let maybe_leaf = ty.maybe_leaf_mask.contains(j);
+                        Branch::new(maybe_leaf as u8, k as u32).into()
+                    },
+                    |_, (ty, j)| !ty.empty_mask.contains(j),
+                );
 
-                    source.is_leaf_s(simd, chunks, temp_masks.clear_write(chunks.len()));
+                let new_nodes = &mut nodes[old_node_count..];
+
+                let num_leaves = {
+                    let mut temp = transmute_empty_vec(mem::take(&mut cur_branches));
+                    filter_branchless_into_vec(new_nodes, &mut temp, |node| {
+                        node.branch_mask_unchecked() == 1
+                    });
+                    cur_branches = map_vec_in_place(temp, |node| node.as_branch().unwrap());
+
+                    let (chunks, tail) = cur_branches.as_chunks::<8>();
+
+                    cur_tags.clear();
+                    cur_tags.extend(
+                        chunks
+                            .iter()
+                            .map(|branch| branch.map(|b| old_tags[b.base_offset() as usize])),
+                    );
+                    source.is_leaf_s(simd, &cur_tags, tmp_masks.clear_write(cur_tags.len()));
 
                     let mut num_leaves = 0usize;
-                    for i in 0..temp_masks.len() {
-                        for j in 0..8 {
-                            let is_leaf = temp_masks[i].contains(j as u8);
+
+                    for ((tag, branch), mask) in
+                        iter::zip(iter::zip(&cur_tags, chunks), tmp_masks.drain(..))
+                    {
+                        for j in 0..8usize {
+                            let is_leaf = mask.contains(j as u8);
                             num_leaves += is_leaf as usize;
-                            nodes.push(InlineNode::new(
+                            let k = branch[j].base_offset() as usize;
+                            new_nodes[k] = InlineNode::new(
                                 is_leaf,
-                                Branch::new(0, (i * 8 + j) as u32),
-                                InlineLeaf::new(chunks[i][j]),
-                            ));
+                                Branch::new(0, k as u32),
+                                InlineLeaf::new(tag[j]),
+                            );
                         }
                     }
 
-                    temp_masks.clear();
-
-                    for (i, tag) in tail.iter().copied().enumerate() {
+                    for branch in tail {
+                        let k = branch.base_offset() as usize;
+                        let tag = old_tags[k];
                         let is_leaf = source.is_leaf(tag);
                         num_leaves += is_leaf as usize;
-                        nodes.push(InlineNode::new(
+                        new_nodes[k] = InlineNode::new(
                             is_leaf,
-                            Branch::new(0, (8 * chunks.len() + i) as u32),
+                            Branch::new(0, k as u32),
                             InlineLeaf::new(tag),
-                        ));
+                        );
                     }
+
+                    cur_tags.clear();
+                    cur_branches.clear();
 
                     num_leaves
                 };
 
-                let new_nodes = &mut nodes[old_node_count..];
                 let num_branches = new_nodes.len() - num_leaves;
 
                 {
-                    let mut temp = transmute_empty_vec(mem::take(&mut temp_branches));
+                    let mut temp = transmute_empty_vec(mem::take(&mut cur_branches));
                     filter_branchless_into_vec(new_nodes, &mut temp, |node| node.is_branch());
-                    temp_branches = map_vec_in_place(temp, |node| node.as_branch().unwrap());
+                    cur_branches = map_vec_in_place(temp, |node| node.as_branch().unwrap());
                 }
 
-                temp_quants.clear();
-                temp_quants.extend(
-                    temp_branches
-                        .iter()
-                        .map(|branch| old_tags[branch.base_offset() as usize]),
-                );
+                cur_tags.extend(cur_branches.iter().map(|branch| {
+                    let tag = old_tags[branch.base_offset() as usize];
+                    tag.children_s(simd).unwrap().to_array()
+                }));
+                source.classify_s(simd, &cur_tags, cur_tys.clear_write(num_branches));
+                cur_tags.clear();
 
-                source.is_child_empty_mask_s(
-                    simd,
-                    &temp_quants,
-                    temp_masks.clear_write(num_branches),
-                );
-
-                temp_quants.clear();
-
-                for (branch, mask) in iter::zip(temp_branches.drain(..), temp_masks.drain(..)) {
+                for (branch, ty) in iter::zip(cur_branches.drain(..), &cur_tys) {
                     let index = branch.base_offset() as usize;
-                    new_nodes[index] = Branch::new(!mask.0, next_branch_offset).into();
-                    next_branch_offset += mask.0.count_zeros();
+                    let mask = ty.empty_mask.0;
+
+                    new_nodes[index] = Branch::new(!mask, next_branch_offset).into();
+                    next_branch_offset += mask.count_zeros();
 
                     for i in 0..8u8 {
-                        if mask.0 & (1u8 << i) == 0 {
+                        if mask & (1u8 << i) == 0 {
                             new_tags.push(old_tags[index].child(ChildIndex::new(i)).unwrap());
                         }
                     }
@@ -298,7 +362,7 @@ impl<T: Payload> InlineOctree<T> {
             },
         );
 
-        _ = (temp_branches, temp_masks);
+        _ = (cur_branches, cur_tys, cur_tags, tmp_masks);
         let mut leaf_tags: Vec<Quant> = Vec::with_capacity(total_leaves);
 
         {
@@ -374,13 +438,13 @@ where
     I: OctreeSource<T>,
 {
     #[inline]
-    fn is_empty(&mut self, tag: Quant) -> bool {
-        I::is_empty(self.source, tag)
+    fn classify(&mut self, tag: Quant) -> NodeType {
+        self.source.classify(tag)
     }
 
     #[inline]
     fn is_leaf(&mut self, tag: Quant) -> bool {
-        I::is_leaf(self.source, tag)
+        self.source.is_leaf(tag)
     }
 
     #[inline]
@@ -390,23 +454,23 @@ where
     }
 
     #[inline(always)]
-    fn is_child_empty_mask_s<'out, S: Simd, B>(&mut self, simd: S, tag: &[Quant], out: B)
+    fn classify_s<'out, S: Simd, B>(&mut self, simd: S, tags: &[[Quant; 8]], out: B)
     where
-        B: WriteBuf<'out, Item = BMask8>,
+        B: WriteBuf<'out, Item = NodeTypeB>,
     {
-        I::is_child_empty_mask_s(self.source, simd, tag, out);
+        self.source.classify_s(simd, tags, out);
     }
 
     #[inline(always)]
-    fn is_leaf_s<'out, S: Simd, B>(&mut self, simd: S, tag: &[[Quant; 8]], out: B)
+    fn is_leaf_s<'out, S: Simd, B>(&mut self, simd: S, tags: &[[Quant; 8]], out: B)
     where
         B: WriteBuf<'out, Item = BMask8>,
     {
-        I::is_leaf_s(self.source, simd, tag, out);
+        self.source.is_leaf_s(simd, tags, out);
     }
 
     #[inline(always)]
-    fn place_leaves_s<'out, S: Simd, B>(&mut self, simd: S, tags: &[Quant], mut out: B)
+    fn place_leaves_s<'out, S: Simd, B>(&mut self, simd: S, tags: &[Quant], out: B)
     where
         B: WriteBuf<'out, Item = u31>,
     {
@@ -419,12 +483,17 @@ where
             out.write_from_iter((old_len..self.leaves.len()).map(|i| u31::new(i as u32)));
         });
     }
+
+    #[inline]
+    fn should_vectorize(&mut self) -> bool {
+        self.source.should_vectorize()
+    }
 }
 
 #[derive(Debug)]
 pub(crate) struct Octree<T> {
     octree: InlineOctree<u31>,
-    pub leaves: Vec<T>,
+    leaves: Vec<T>,
 }
 
 impl<T: Copy> Octree<T> {
@@ -583,6 +652,14 @@ impl<T: Payload> InlineNode<T> {
         } else {
             Node::Leaf(self.as_leaf().unwrap().get())
         }
+    }
+
+    #[inline]
+    fn branch_mask_unchecked(self) -> u8 {
+        RawBranch {
+            value: self.inner.data(),
+        }
+        .mask()
     }
 }
 
@@ -801,21 +878,25 @@ mod tests {
         struct Degenerate;
 
         impl OctreeSource<Dummy> for Degenerate {
-            fn is_empty(&mut self, _tag: Quant) -> bool {
-                true
+            fn classify(&mut self, _tag: Quant) -> NodeType {
+                NodeType::Empty
             }
 
-            fn is_leaf(&mut self, _: Quant) -> bool {
-                true
+            fn is_leaf(&mut self, _tag: Quant) -> bool {
+                false
             }
 
             fn place_leaf(&mut self, tag: Quant) -> Dummy {
                 assert_eq!(tag, Quant::root());
                 Dummy(0)
             }
+
+            fn should_vectorize(&mut self) -> bool {
+                false
+            }
         }
 
-        let octree = InlineOctree::build_scalar(&mut Degenerate);
+        let octree = InlineOctree::build(&mut Degenerate);
         assert_eq!(octree.nodes.as_slice(), &[InlineLeaf::new(Dummy(0)).into()]);
     }
 
@@ -827,8 +908,12 @@ mod tests {
         struct Uniform;
 
         impl OctreeSource<Quant> for Uniform {
-            fn is_empty(&mut self, _tag: Quant) -> bool {
-                false
+            fn classify(&mut self, tag: Quant) -> NodeType {
+                if tag.level() == 4 {
+                    NodeType::MaybeLeaf
+                } else {
+                    NodeType::Branch
+                }
             }
 
             fn is_leaf(&mut self, tag: Quant) -> bool {
@@ -838,9 +923,13 @@ mod tests {
             fn place_leaf(&mut self, tag: Quant) -> Quant {
                 tag
             }
+
+            fn should_vectorize(&mut self) -> bool {
+                false
+            }
         }
 
-        let octree = InlineOctree::build_scalar(&mut Uniform);
+        let octree = InlineOctree::build(&mut Uniform);
         let mut leaves = HashSet::new();
 
         for node in octree.nodes {
@@ -863,8 +952,12 @@ mod tests {
         struct Uniform;
 
         impl OctreeSource<Quant> for Uniform {
-            fn is_empty(&mut self, _tag: Quant) -> bool {
-                false
+            fn classify(&mut self, tag: Quant) -> NodeType {
+                if tag.level() == 1 {
+                    NodeType::MaybeLeaf
+                } else {
+                    NodeType::Branch
+                }
             }
 
             fn is_leaf(&mut self, tag: Quant) -> bool {
@@ -874,9 +967,13 @@ mod tests {
             fn place_leaf(&mut self, tag: Quant) -> Quant {
                 tag
             }
+
+            fn should_vectorize(&mut self) -> bool {
+                false
+            }
         }
 
-        let octree = InlineOctree::build_scalar(&mut Uniform);
+        let octree = InlineOctree::build(&mut Uniform);
         let root = octree.nodes[0].as_branch().unwrap();
 
         for which in ChildIndex::ALL {
@@ -909,21 +1006,25 @@ mod tests {
         struct Degenerate;
 
         impl OctreeSource<Dummy> for Degenerate {
-            fn is_empty(&mut self, _tag: Quant) -> bool {
-                true
+            fn classify(&mut self, _tag: Quant) -> NodeType {
+                NodeType::Empty
             }
 
-            fn is_leaf(&mut self, _: Quant) -> bool {
-                true
+            fn is_leaf(&mut self, _tag: Quant) -> bool {
+                false
             }
 
             fn place_leaf(&mut self, tag: Quant) -> Dummy {
                 assert_eq!(tag, Quant::root());
                 Dummy(0)
             }
+
+            fn should_vectorize(&mut self) -> bool {
+                true
+            }
         }
 
-        let octree = dispatch!(Level::new(), simd => InlineOctree::build_s(simd, &mut Degenerate));
+        let octree = InlineOctree::build(&mut Degenerate);
         assert_eq!(octree.nodes.as_slice(), &[InlineLeaf::new(Dummy(0)).into()]);
     }
 
@@ -935,20 +1036,28 @@ mod tests {
         struct Uniform;
 
         impl OctreeSource<Quant> for Uniform {
-            fn is_empty(&mut self, _tag: Quant) -> bool {
-                false
+            fn classify(&mut self, tag: Quant) -> NodeType {
+                if tag.level() == 4 {
+                    NodeType::MaybeLeaf
+                } else {
+                    NodeType::Branch
+                }
             }
 
-            fn is_leaf(&mut self, tag: Quant) -> bool {
-                tag.level() == 4
+            fn is_leaf(&mut self, _tag: Quant) -> bool {
+                true
             }
 
             fn place_leaf(&mut self, tag: Quant) -> Quant {
                 tag
             }
+
+            fn should_vectorize(&mut self) -> bool {
+                true
+            }
         }
 
-        let octree = dispatch!(Level::new(), simd => InlineOctree::build_s(simd, &mut Uniform));
+        let octree = InlineOctree::build(&mut Uniform);
         let mut leaves = HashSet::new();
 
         for node in octree.nodes {
@@ -971,8 +1080,12 @@ mod tests {
         struct Uniform;
 
         impl OctreeSource<Quant> for Uniform {
-            fn is_empty(&mut self, _tag: Quant) -> bool {
-                false
+            fn classify(&mut self, tag: Quant) -> NodeType {
+                if tag.level() == 1 {
+                    NodeType::MaybeLeaf
+                } else {
+                    NodeType::Branch
+                }
             }
 
             fn is_leaf(&mut self, tag: Quant) -> bool {
@@ -982,9 +1095,13 @@ mod tests {
             fn place_leaf(&mut self, tag: Quant) -> Quant {
                 tag
             }
+
+            fn should_vectorize(&mut self) -> bool {
+                true
+            }
         }
 
-        let octree = dispatch!(Level::new(), simd => InlineOctree::build_s(simd, &mut Uniform));
+        let octree = InlineOctree::build(&mut Uniform);
         let root = octree.nodes[0].as_branch().unwrap();
 
         for which in ChildIndex::ALL {

@@ -5,14 +5,15 @@ use fearless_simd_macros::simd;
 use isoplot_math::{Vec3, Vec3S};
 
 use crate::{
+    RegionTypeB,
     lattice::{
         BEdgeIndex, BEdges, BEdgesMask, BEdgesMaskS, Corner, Edge, Edges, Faces, MinimalEdges,
         edge_normal_face, for_each_cell_edge, for_each_cell_face,
     },
-    octree::{ChildIndex, Node, Octree, OctreeKey, OctreeSource},
+    octree::{ChildIndex, Node, NodeType, NodeTypeB, Octree, OctreeKey, OctreeSource},
     quant::{Quant, QuantS},
     simd::{BMask8, VecExt, WriteBuf, WriteBufExt},
-    source::ScalarField,
+    source::{RegionType, ScalarField},
     utils::array_transpose,
 };
 
@@ -92,7 +93,8 @@ struct Source<F, P> {
     scalar_field: F,
     max_level: u8,
     place_feature: P,
-    temp: Vec<(Vec3<[f32; 8]>, [f32; 8])>,
+    tmp_1: Vec<(Vec3<[f32; 8]>, [f32; 8])>,
+    tmp_2: Vec<RegionTypeB>,
 }
 
 impl<F, P> OctreeSource<Feature> for Source<F, P>
@@ -101,55 +103,32 @@ where
     P: PlaceFeature,
 {
     #[inline]
-    fn is_empty(&mut self, tag: Quant) -> bool {
+    fn classify(&mut self, tag: Quant) -> NodeType {
         let (min_p, size) = tag.min_point_size();
-        self.scalar_field.is_empty(min_p, size)
-    }
-
-    #[simd]
-    fn is_child_empty_mask_s<'out, S: Simd, B>(&mut self, simd: S, tag: &[Quant], out: B)
-    where
-        B: WriteBuf<'out, Item = BMask8>,
-    {
-        self.temp.clear();
-        self.temp.extend(tag.iter().map(|tag| {
-            let quant = tag.children_s(simd).unwrap();
-            let (min_p, size) = quant.min_point_size();
-            (min_p.simd_to_array(), size.to_array())
-        }));
-
-        self.scalar_field.is_empty_s(Vec3::ZERO, &self.temp, out);
+        let ty = self.scalar_field.classify_region(min_p, size);
+        if tag.level() >= self.max_level {
+            if ty == RegionType::Empty {
+                NodeType::Empty
+            } else {
+                NodeType::MaybeLeaf
+            }
+        } else {
+            match ty {
+                RegionType::Empty => NodeType::Empty,
+                RegionType::Cont => NodeType::MaybeLeaf,
+                RegionType::Discont => NodeType::Branch,
+            }
+        }
     }
 
     #[inline]
     fn is_leaf(&mut self, tag: Quant) -> bool {
         if tag.level() >= self.max_level {
-            return true;
+            true
+        } else {
+            let (min_p, size) = tag.min_point_size();
+            self.scalar_field.is_flat(min_p, size)
         }
-        let (min_p, size) = tag.min_point_size();
-        self.scalar_field.is_flat(min_p, size)
-    }
-
-    #[simd]
-    fn is_leaf_s<'out, S: Simd, B>(&mut self, simd: S, tag: &[[Quant; 8]], out: B)
-    where
-        B: WriteBuf<'out, Item = BMask8>,
-    {
-        self.temp.clear();
-        self.temp.extend(tag.iter().map(|tag| {
-            let quant = QuantS::load(simd, *tag);
-            let (min_p, size) = quant.min_point_size();
-            (min_p.simd_to_array(), size.to_array())
-        }));
-
-        self.scalar_field.is_flat_s(
-            Vec3::ZERO,
-            &self.temp,
-            out.apply_index(|i, mask| {
-                let level = QuantS::load(simd, tag[i]).level();
-                *mask = (level.simd_ge(self.max_level as u32) | mask.unpack_32x8(simd)).into();
-            }),
-        );
     }
 
     #[inline]
@@ -161,7 +140,7 @@ where
                 .corners()
                 .map(|corner| min_corner + corner.0.as_vec3().cast() * size);
 
-            if !self.scalar_field.may_contain_intersection(a, b) {
+            if self.scalar_field.contains_discont(a, b) {
                 return false;
             }
 
@@ -183,6 +162,78 @@ where
         }
     }
 
+    fn classify_s<'out, S: Simd, B>(&mut self, simd: S, tags: &[[Quant; 8]], out: B)
+    where
+        B: WriteBuf<'out, Item = NodeTypeB>,
+    {
+        self.tmp_1.clear();
+        self.tmp_1.extend(tags.iter().map(|tag| {
+            simd.vectorize(
+                #[inline(always)]
+                || {
+                    let quant = QuantS::load(simd, *tag);
+                    let (min_p, size) = quant.min_point_size();
+                    (min_p.simd_to_array(), size.to_array())
+                },
+            )
+        }));
+
+        self.scalar_field.classify_region_batch(
+            Vec3::ZERO,
+            &self.tmp_1,
+            self.tmp_2
+                .clear_write(self.tmp_1.len())
+                .apply_index(|i, ty| {
+                    simd.vectorize(
+                        #[inline(always)]
+                        || {
+                            let level = QuantS::load(simd, tags[i]).level();
+                            ty.cont_mask.0 |=
+                                level.simd_ge(self.max_level as u32).to_bitmask() as u8;
+                        },
+                    )
+                }),
+        );
+
+        out.write_all_with(|out| {
+            out.write_from_iter(self.tmp_2.drain(..).map(|ty| NodeTypeB {
+                maybe_leaf_mask: ty.cont_mask,
+                empty_mask: ty.empty_mask,
+            }));
+        });
+    }
+
+    fn is_leaf_s<'out, S: Simd, B>(&mut self, simd: S, tags: &[[Quant; 8]], out: B)
+    where
+        B: WriteBuf<'out, Item = BMask8>,
+    {
+        self.tmp_1.clear();
+        self.tmp_1.extend(tags.iter().map(|tag| {
+            simd.vectorize(
+                #[inline(always)]
+                || {
+                    let quant = QuantS::load(simd, *tag);
+                    let (min_p, size) = quant.min_point_size();
+                    (min_p.simd_to_array(), size.to_array())
+                },
+            )
+        }));
+
+        self.scalar_field.is_flat_batch(
+            Vec3::ZERO,
+            &self.tmp_1,
+            out.apply_index(|i, mask| {
+                simd.vectorize(
+                    #[inline(always)]
+                    || {
+                        let level = QuantS::load(simd, tags[i]).level();
+                        mask.0 |= level.simd_ge(self.max_level as u32).to_bitmask() as u8;
+                    },
+                );
+            }),
+        );
+    }
+
     #[simd]
     fn place_leaves_s<'out, S: Simd, B>(&mut self, simd: S, tags: &[Quant], out: B)
     where
@@ -190,42 +241,52 @@ where
     {
         let (chunks, tail) = tags.as_chunks::<8>();
 
-        self.temp.clear();
-        self.temp.extend(chunks.iter().map(|tag| {
-            let quant = QuantS::load(simd, *tag);
-            let (min_p, size) = quant.min_point_size();
-            (min_p.simd_to_array(), size.to_array())
+        self.tmp_1.clear();
+        self.tmp_1.extend(chunks.iter().map(|tag| {
+            simd.vectorize(
+                #[inline(always)]
+                || {
+                    let quant = QuantS::load(simd, *tag);
+                    let (min_p, size) = quant.min_point_size();
+                    (min_p.simd_to_array(), size.to_array())
+                },
+            )
         }));
 
         let a_b: Vec<BEdges<[Vec3<[f32; 8]>; 2]>> = chunks
             .iter()
             .map(|chunk| {
-                let (min_corner, size) = QuantS::load(simd, *chunk).min_point_size();
+                simd.vectorize(
+                    #[inline(always)]
+                    || {
+                        let (min_corner, size) = QuantS::load(simd, *chunk).min_point_size();
 
-                BEdges::from_fn(|index| {
-                    simd.vectorize(
-                        #[inline(always)]
-                        || {
-                            index.corners().map(|corner| {
-                                let corner = corner.0.as_vec3().cast_f32();
-                                (min_corner + Vec3S::simd_spread(simd, corner) * size)
-                                    .simd_to_array()
-                            })
-                        },
-                    )
-                })
+                        BEdges::from_fn(|index| {
+                            simd.vectorize(
+                                #[inline(always)]
+                                || {
+                                    index.corners().map(|corner| {
+                                        let corner = corner.0.as_vec3().cast_f32();
+                                        (min_corner + Vec3S::simd_spread(simd, corner) * size)
+                                            .simd_to_array()
+                                    })
+                                },
+                            )
+                        })
+                    },
+                )
             })
             .collect();
 
         let mut v_a_b: Vec<[[[f32; 8]; 2]; 12]> = vec![];
-        self.scalar_field.sample_s(
+        self.scalar_field.sample_batch(
             Vec3::ZERO,
             bytemuck::cast_slice(&a_b),
             v_a_b.extend_write(a_b.len()).flatten().flatten(),
         );
 
         let mut temp_masks: Vec<[BMask8; 12]> = vec![];
-        self.scalar_field.may_contain_intersection_s(
+        self.scalar_field.contains_discont_batch(
             Vec3::ZERO,
             bytemuck::cast_slice(&a_b),
             temp_masks.extend_write(a_b.len()).flatten(),
@@ -234,18 +295,24 @@ where
         _ = a_b;
 
         let cells: Vec<CellS<S>> = iter::zip(iter::zip(v_a_b, temp_masks), chunks)
-            .map(|((v_a_b, is_candidate), chunk)| {
-                let mask = BEdgesMaskS::from_fn(simd, |index| {
-                    let [v_a, v_b] = v_a_b[index.as_usize()].map(|v| f32x8::load_array(simd, v));
+            .map(|((v_a_b, skip), chunk)| {
+                simd.vectorize(
+                    #[inline(always)]
+                    || {
+                        let mask = BEdgesMaskS::from_fn(simd, |index| {
+                            let [v_a, v_b] =
+                                v_a_b[index.as_usize()].map(|v| f32x8::load_array(simd, v));
 
-                    is_candidate[index.as_usize()].unpack_32x8(simd)
-                        & v_a.is_sign_positive().simd_ne(v_b.is_sign_positive())
-                });
+                            !skip[index.as_usize()].unpack_32x8(simd)
+                                & v_a.is_sign_positive().simd_ne(v_b.is_sign_positive())
+                        });
 
-                CellS {
-                    vol: QuantS::load(simd, *chunk),
-                    mask,
-                }
+                        CellS {
+                            vol: QuantS::load(simd, *chunk),
+                            mask,
+                        }
+                    },
+                )
             })
             .collect();
 
@@ -284,7 +351,8 @@ impl Chunk {
             scalar_field: field,
             max_level,
             place_feature,
-            temp: vec![],
+            tmp_1: vec![],
+            tmp_2: vec![],
         };
 
         Self {

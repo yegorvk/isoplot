@@ -1,7 +1,5 @@
-use core::slice;
-use std::mem::{self, MaybeUninit};
-
 use isoplot_tape::{Dual, Interval, Schema, Slot, ValueType};
+use std::mem::{self, MaybeUninit};
 
 #[derive(Copy, Clone)]
 #[repr(transparent)]

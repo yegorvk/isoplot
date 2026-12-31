@@ -1,6 +1,4 @@
-use fearless_simd::{
-    Bytes, Select, Simd, SimdBase, SimdFloat, SimdMask, f32x8, i32x8, mask32x8, mask32x16,
-};
+use fearless_simd::{Bytes, Select, Simd, SimdBase, SimdFloat, SimdMask, f32x8, i32x8, mask32x8};
 use std::f32::consts::E;
 
 use super::log::f32_log2_s;
